@@ -1,0 +1,20 @@
+* text=auto
+
+# Keep cross-platform source files stable.
+*.c text eol=lf
+*.h text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.gradle text eol=lf
+*.properties text eol=lf
+*.kt text eol=lf
+*.xml text eol=lf
+*.defaults text eol=lf
+gradlew text eol=lf
+sdkconfig text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Windows entry points keep native line endings.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
