@@ -1,0 +1,481 @@
+#include <errno.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+
+#include "esp_check.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+#include "mirror_display.h"
+#include "mirror_protocol.h"
+#include "nvs_flash.h"
+#include "sdkconfig.h"
+
+#define MIRROR_COLOR_GREEN 0x5EE9
+#define MIRROR_COLOR_ICE 0x76FD
+#define MIRROR_COLOR_AMBER 0xFD20
+
+static const char *TAG = "screen_mirror";
+static esp_netif_t *s_ap_netif;
+
+static uint16_t read_le16(const uint8_t *data)
+{
+    return (uint16_t)data[0] | ((uint16_t)data[1] << 8);
+}
+
+static uint32_t read_le32(const uint8_t *data)
+{
+    return (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+           ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+}
+
+static bool receive_exact(int socket_fd, uint8_t *buffer, size_t size)
+{
+    size_t received = 0;
+    while (received < size) {
+        int result = recv(socket_fd, buffer + received, size - received, 0);
+        if (result == 0) {
+            return false;
+        }
+        if (result < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        received += (size_t)result;
+    }
+    return true;
+}
+
+static void nvs_init_or_recover(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS needs recovery: %s", esp_err_to_name(err));
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+}
+
+static void wifi_init_ap(void)
+{
+    nvs_init_or_recover();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    s_ap_netif = esp_netif_create_default_wifi_ap();
+    ESP_ERROR_CHECK(s_ap_netif != NULL ? ESP_OK : ESP_FAIL);
+
+    wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init_config));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+    wifi_config_t wifi_config = {0};
+    snprintf((char *)wifi_config.ap.ssid, sizeof(wifi_config.ap.ssid), "%s",
+             CONFIG_APP_MIRROR_AP_SSID);
+    wifi_config.ap.ssid_len = (uint8_t)strlen((char *)wifi_config.ap.ssid);
+    snprintf((char *)wifi_config.ap.password,
+             sizeof(wifi_config.ap.password), "%s",
+             CONFIG_APP_MIRROR_AP_PASSWORD);
+    wifi_config.ap.channel = 6;
+    wifi_config.ap.max_connection = 1;
+    wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    wifi_config.ap.pmf_cfg.required = false;
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    esp_netif_ip_info_t ip_info;
+    char address[16] = "192.168.4.1";
+    if (esp_netif_get_ip_info(s_ap_netif, &ip_info) == ESP_OK) {
+        snprintf(address, sizeof(address), IPSTR, IP2STR(&ip_info.ip));
+    }
+    char detail[24];
+    snprintf(detail, sizeof(detail), "%s:%d", address,
+             CONFIG_APP_MIRROR_TCP_PORT);
+    mirror_display_status("WAITING FOR PHONE", detail, MIRROR_COLOR_ICE);
+    ESP_LOGI(TAG,
+             "AP SSID=%s address=%s tcp_port=%d free_heap=%" PRIu32
+             " largest_block=%" PRIu32,
+             CONFIG_APP_MIRROR_AP_SSID, address,
+             CONFIG_APP_MIRROR_TCP_PORT,
+             (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
+
+static int create_server_socket(void)
+{
+    int server = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+    ESP_RETURN_ON_FALSE(server >= 0, -1, TAG, "socket create failed: errno=%d",
+                        errno);
+    int reuse = 1;
+    setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+    struct sockaddr_in address = {
+        .sin_family = AF_INET,
+        .sin_port = htons(CONFIG_APP_MIRROR_TCP_PORT),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    if (bind(server, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        ESP_LOGE(TAG, "bind failed: errno=%d", errno);
+        close(server);
+        return -1;
+    }
+    if (listen(server, 1) != 0) {
+        ESP_LOGE(TAG, "listen failed: errno=%d", errno);
+        close(server);
+        return -1;
+    }
+    return server;
+}
+
+static void udp_stream_task(void *arg)
+{
+    (void)arg;
+    uint8_t *packet = heap_caps_malloc(mirror_display_chunk_capacity(),
+                                       MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (packet == NULL) {
+        ESP_LOGE(TAG, "UDP packet buffer allocation failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    int socket_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    if (socket_fd < 0) {
+        ESP_LOGE(TAG, "UDP socket create failed: errno=%d", errno);
+        heap_caps_free(packet);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    int receive_buffer_size = 65535;
+    setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer_size,
+               sizeof(receive_buffer_size));
+    struct sockaddr_in address = {
+        .sin_family = AF_INET,
+        .sin_port = htons(CONFIG_APP_MIRROR_TCP_PORT),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    if (bind(socket_fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        ESP_LOGE(TAG, "UDP bind failed: errno=%d", errno);
+        close(socket_fd);
+        heap_caps_free(packet);
+        vTaskDelete(NULL);
+        return;
+    }
+    ESP_LOGI(TAG, "UDP fast path listening on port %d",
+             CONFIG_APP_MIRROR_TCP_PORT);
+
+    bool have_sequence = false;
+    uint32_t last_sequence = 0;
+    uint32_t packet_count = 0;
+    uint32_t frame_count = 0;
+    uint8_t seen_datagrams[32] = {0};
+
+    for (;;) {
+        struct sockaddr_in source;
+        socklen_t source_length = sizeof(source);
+        int received = recvfrom(socket_fd, packet,
+                                mirror_display_chunk_capacity(), 0,
+                                (struct sockaddr *)&source, &source_length);
+        if (received < MIRROR_HEADER_SIZE) {
+            continue;
+        }
+        if (packet[0] != 'M' || packet[1] != 'I' ||
+            packet[2] != 'R' || packet[3] != 'U' ||
+            read_le16(packet + 4) != MIRROR_UDP_PROTOCOL_VERSION) {
+            continue;
+        }
+
+        uint16_t pixel_format = read_le16(packet + 6);
+        size_t tile_pixel_bytes =
+            pixel_format == MIRROR_PIXEL_FORMAT_RGB332 ? 1 :
+            pixel_format == MIRROR_PIXEL_FORMAT_RGB565_BE ? 2 : 0;
+        uint32_t sequence = read_le32(packet + 8);
+        uint8_t datagram_index = packet[12];
+        uint8_t datagram_count = packet[13];
+        uint16_t record_count = read_le16(packet + 14);
+        uint32_t payload_size = read_le32(packet + 16);
+        size_t tile_record_size =
+            MIRROR_TILE_RECORD_HEADER_SIZE +
+            (size_t)MIRROR_TILE_SIZE * MIRROR_TILE_SIZE * tile_pixel_bytes;
+        if (tile_pixel_bytes == 0 ||
+            datagram_count == 0 || datagram_index >= datagram_count ||
+            payload_size != (uint32_t)record_count * tile_record_size ||
+            received != MIRROR_HEADER_SIZE + (int)payload_size) {
+            continue;
+        }
+        if (have_sequence && sequence < last_sequence) {
+            continue;
+        }
+        if (!have_sequence || sequence != last_sequence) {
+            last_sequence = sequence;
+            have_sequence = true;
+            memset(seen_datagrams, 0, sizeof(seen_datagrams));
+            ++frame_count;
+        }
+        uint8_t seen_mask = (uint8_t)(1u << (datagram_index & 0x07));
+        uint8_t *seen_byte =
+            &seen_datagrams[(datagram_index >> 3) &
+                            (sizeof(seen_datagrams) - 1)];
+        if ((*seen_byte & seen_mask) != 0) {
+            continue;
+        }
+        *seen_byte |= seen_mask;
+
+        size_t offset = MIRROR_HEADER_SIZE;
+        bool records_ok = true;
+        for (uint16_t record = 0; record < record_count; ++record) {
+            int x = packet[offset];
+            int y = packet[offset + 1];
+            int width = packet[offset + 2];
+            int height = packet[offset + 3];
+            size_t data_size =
+                (size_t)width * height * tile_pixel_bytes;
+            if (width <= 0 || height <= 0 ||
+                data_size + MIRROR_TILE_RECORD_HEADER_SIZE >
+                    tile_record_size ||
+                x + width > MIRROR_WIDTH || y + height > MIRROR_HEIGHT) {
+                records_ok = false;
+                break;
+            }
+            const uint8_t *tile_data =
+                packet + offset + MIRROR_TILE_RECORD_HEADER_SIZE;
+            esp_err_t err =
+                pixel_format == MIRROR_PIXEL_FORMAT_RGB332
+                ? mirror_display_draw_tile_rgb332(
+                      x, y, width, height, tile_data, data_size)
+                : mirror_display_draw_tile(
+                      x, y, width, height, tile_data, data_size);
+            if (err != ESP_OK) {
+                records_ok = false;
+                break;
+            }
+            offset += tile_record_size;
+        }
+        if (!records_ok) {
+            continue;
+        }
+        ++packet_count;
+        if (packet_count % 500 == 0) {
+            ESP_LOGI(TAG, "UDP packets=%" PRIu32 " frames=%" PRIu32,
+                     packet_count, frame_count);
+        }
+    }
+}
+
+static void mirror_server_task(void *arg)
+{
+    (void)arg;
+    uint8_t *receive_buffer =
+        heap_caps_malloc(mirror_display_chunk_capacity(),
+                         MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (receive_buffer == NULL) {
+        ESP_LOGE(TAG, "mirror receive buffer allocation failed");
+        mirror_display_status("OUT OF MEMORY", "RESTART DEVICE",
+                              MIRROR_COLOR_AMBER);
+        vTaskDelete(NULL);
+        return;
+    }
+    int server = create_server_socket();
+    if (server < 0) {
+        mirror_display_status("NETWORK ERROR", "RESTART DEVICE",
+                              MIRROR_COLOR_AMBER);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    uint32_t frame_count = 0;
+    for (;;) {
+        struct sockaddr_storage client_address;
+        socklen_t client_length = sizeof(client_address);
+        int client =
+            accept(server, (struct sockaddr *)&client_address, &client_length);
+        if (client < 0) {
+            ESP_LOGW(TAG, "accept failed: errno=%d", errno);
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+
+        int no_delay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &no_delay,
+                   sizeof(no_delay));
+        int keep_alive = 1;
+        setsockopt(client, SOL_SOCKET, SO_KEEPALIVE, &keep_alive,
+                   sizeof(keep_alive));
+        int receive_buffer_size = 65535;
+        if (setsockopt(client, SOL_SOCKET, SO_RCVBUF, &receive_buffer_size,
+                       sizeof(receive_buffer_size)) != 0) {
+            ESP_LOGW(TAG, "SO_RCVBUF failed: errno=%d", errno);
+        }
+        struct timeval timeout = {
+            .tv_sec = 120,
+            .tv_usec = 0,
+        };
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                   sizeof(timeout));
+        ESP_LOGI(TAG, "phone connected");
+        mirror_display_status("PHONE CONNECTED", "WAITING FOR FRAME",
+                              MIRROR_COLOR_GREEN);
+        const char ready[] = "ESP32-MIRROR READY\n";
+        send(client, ready, sizeof(ready) - 1, 0);
+
+        bool streaming = false;
+        uint32_t stats_frames = 0;
+        int64_t stats_start_us = esp_timer_get_time();
+        uint8_t header[MIRROR_HEADER_SIZE];
+        while (receive_exact(client, header, sizeof(header))) {
+            bool valid =
+                header[0] == MIRROR_PROTOCOL_MAGIC_0 &&
+                header[1] == MIRROR_PROTOCOL_MAGIC_1 &&
+                header[2] == MIRROR_PROTOCOL_MAGIC_2 &&
+                header[3] == MIRROR_PROTOCOL_MAGIC_3 &&
+                read_le16(header + 4) == MIRROR_PROTOCOL_VERSION &&
+                read_le16(header + 6) == MIRROR_WIDTH &&
+                read_le16(header + 8) == MIRROR_HEIGHT &&
+                (read_le16(header + 10) == MIRROR_PIXEL_FORMAT_RGB565_BE ||
+                 read_le16(header + 10) == MIRROR_PIXEL_FORMAT_RGB332);
+            uint32_t sequence = read_le32(header + 12);
+            uint32_t payload_size = read_le32(header + 16);
+            uint16_t pixel_format = read_le16(header + 10);
+            size_t tile_pixel_bytes =
+                pixel_format == MIRROR_PIXEL_FORMAT_RGB332 ? 1 : 2;
+            uint32_t tile_record_size =
+                MIRROR_TILE_RECORD_HEADER_SIZE +
+                MIRROR_TILE_SIZE * MIRROR_TILE_SIZE * tile_pixel_bytes;
+            const uint32_t max_record_count =
+                (MIRROR_WIDTH / MIRROR_TILE_SIZE) *
+                (MIRROR_HEIGHT / MIRROR_TILE_SIZE);
+            const uint32_t max_payload_size =
+                sizeof(uint32_t) + max_record_count * tile_record_size;
+            if (!valid || payload_size < sizeof(uint32_t) ||
+                payload_size > max_payload_size ||
+                (payload_size - sizeof(uint32_t)) % tile_record_size !=
+                    0) {
+                ESP_LOGW(TAG,
+                         "invalid header magic=%c%c%c%c version=%u"
+                         " size=%ux%u format=%u seq=%" PRIu32
+                         " payload=%" PRIu32,
+                         header[0], header[1], header[2], header[3],
+                         read_le16(header + 4), read_le16(header + 6),
+                         read_le16(header + 8), pixel_format, sequence,
+                         payload_size);
+                break;
+            }
+
+            if (!streaming) {
+                streaming = true;
+                ESP_LOGI(TAG, "first mirror frame seq=%" PRIu32, sequence);
+            }
+            uint8_t count_buffer[sizeof(uint32_t)];
+            if (!receive_exact(client, count_buffer, sizeof(count_buffer))) {
+                break;
+            }
+            uint32_t record_count = read_le32(count_buffer);
+            if (record_count > max_record_count ||
+                payload_size !=
+                    sizeof(uint32_t) + record_count * tile_record_size) {
+                ESP_LOGW(TAG, "invalid tile count=%" PRIu32, record_count);
+                break;
+            }
+
+            bool frame_ok = true;
+            for (uint32_t record = 0; record < record_count; ++record) {
+                uint8_t tile_header[MIRROR_TILE_RECORD_HEADER_SIZE];
+                if (!receive_exact(client, tile_header,
+                                   sizeof(tile_header))) {
+                    frame_ok = false;
+                    break;
+                }
+                int x = tile_header[0];
+                int y = tile_header[1];
+                int width = tile_header[2];
+                int height = tile_header[3];
+                size_t tile_bytes =
+                    (size_t)width * height * tile_pixel_bytes;
+                if (tile_bytes == 0 ||
+                    tile_bytes > mirror_display_chunk_capacity() ||
+                    !receive_exact(client, receive_buffer, tile_bytes)) {
+                    frame_ok = false;
+                    break;
+                }
+                esp_err_t err =
+                    pixel_format == MIRROR_PIXEL_FORMAT_RGB332
+                    ? mirror_display_draw_tile_rgb332(
+                          x, y, width, height, receive_buffer, tile_bytes)
+                    : mirror_display_draw_tile(
+                          x, y, width, height, receive_buffer, tile_bytes);
+                if (err != ESP_OK) {
+                    ESP_LOGE(TAG, "tile draw failed: %s",
+                             esp_err_to_name(err));
+                    frame_ok = false;
+                    break;
+                }
+            }
+            if (!frame_ok) {
+                break;
+            }
+
+            ++frame_count;
+            ++stats_frames;
+            if (frame_count % 100 == 0) {
+                ESP_LOGI(TAG, "frames=%" PRIu32 " latest_seq=%" PRIu32,
+                         frame_count, sequence);
+            }
+            int64_t now_us = esp_timer_get_time();
+            uint32_t elapsed_ms =
+                (uint32_t)((now_us - stats_start_us) / 1000);
+            if (stats_frames >= 50 && elapsed_ms > 0) {
+                uint32_t bytes = stats_frames * payload_size;
+                ESP_LOGI(TAG,
+                         "stats: %" PRIu32 " frames in %" PRIu32
+                         " ms, %" PRIu32 " kbit/s",
+                         stats_frames, elapsed_ms,
+                         (uint32_t)(((uint64_t)bytes * 8) / elapsed_ms));
+                stats_frames = 0;
+                stats_start_us = now_us;
+            }
+        }
+
+        close(client);
+        ESP_LOGW(TAG, "phone disconnected after %" PRIu32 " frames",
+                 frame_count);
+        mirror_display_status("DISCONNECTED", "WAITING FOR PHONE",
+                              MIRROR_COLOR_AMBER);
+    }
+}
+
+void app_main(void)
+{
+    ESP_ERROR_CHECK(mirror_display_init());
+    mirror_display_status("STARTING WIFI", CONFIG_APP_MIRROR_AP_SSID,
+                          MIRROR_COLOR_ICE);
+    wifi_init_ap();
+
+    BaseType_t created =
+        xTaskCreate(mirror_server_task, "mirror_server", 8192, NULL, 5, NULL);
+    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    created =
+        xTaskCreate(udp_stream_task, "mirror_udp", 4096, NULL, 5, NULL);
+    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_LOGI(TAG,
+             "mirror ready: join %s and stream RGB565-BE to port %d",
+             CONFIG_APP_MIRROR_AP_SSID, CONFIG_APP_MIRROR_TCP_PORT);
+}

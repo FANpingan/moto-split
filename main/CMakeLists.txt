@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "mirror_display.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        esp_driver_gpio
+        esp_driver_spi
+        esp_event
+        esp_netif
+        esp_timer
+        esp_wifi
+        freertos
+        lwip
+        nvs_flash
+)

@@ -1,0 +1,12 @@
+/build/
+/sdkconfig.old
+/android/.gradle/
+/android/.gradle-home/
+/android/local.properties
+/android/app/build/
+
+# Local build and diagnostic artifacts
+/ESP32-Screen-Mirror-debug.apk
+/phone-screen.png
+/tools/mirror-header.bin
+*.log
