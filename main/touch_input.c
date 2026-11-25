@@ -63,6 +63,7 @@ static uint16_t s_current_y;
 static uint16_t s_last_pan_x;
 static uint16_t s_last_pan_y;
 static int64_t s_press_started_us;
+static int64_t s_last_touch_activity_us;
 static int64_t s_last_pan_us;
 static int64_t s_last_zoom_us;
 static int64_t s_last_tap_us;
@@ -166,6 +167,7 @@ static void begin_gesture(uint16_t x, uint16_t y, int64_t now_us)
     s_last_pan_x = x;
     s_last_pan_y = y;
     s_press_started_us = now_us;
+    s_last_touch_activity_us = now_us;
     s_last_pan_us = now_us;
     s_last_zoom_us = now_us;
     s_start_zone = in_circle(x, y) ? zone_for(x, y) : TOUCH_ZONE_NONE;
@@ -324,22 +326,39 @@ static void touch_task(void *argument)
             bool pressed = data[1] > 0;
             uint16_t x = (uint16_t)(((data[2] & 0x0F) << 8) | data[3]);
             uint16_t y = (uint16_t)(((data[4] & 0x0F) << 8) | data[5]);
-            if (x <= TOUCH_SCREEN_MAX_COORDINATE &&
-                y <= TOUCH_SCREEN_MAX_COORDINATE) {
-                if (pressed) {
+            bool coordinates_valid =
+                x <= TOUCH_SCREEN_MAX_COORDINATE &&
+                y <= TOUCH_SCREEN_MAX_COORDINATE;
+            if (pressed) {
+                if (coordinates_valid) {
+                    s_last_touch_activity_us = now_us;
                     if (!s_pressed) {
                         begin_gesture(x, y, now_us);
                     } else {
                         handle_move(x, y, now_us);
                     }
-                } else if (s_pressed) {
-                    finish_gesture(now_us);
-                    s_pressed = false;
                 }
+            } else if (s_pressed) {
+                /*
+                 * The controller can report stale/out-of-range coordinates on
+                 * the release sample. Always terminate the gesture so a bad
+                 * final sample cannot leave the touch state machine stuck.
+                 */
+                finish_gesture(now_us);
+                s_pressed = false;
             }
         } else if (!logged_read_error) {
             ESP_LOGW(TAG, "touch read failed: %s", esp_err_to_name(err));
             logged_read_error = true;
+        }
+        if (s_pressed &&
+            now_us - s_last_touch_activity_us > 1200LL * 1000) {
+            ESP_LOGW(TAG,
+                     "touch state reset after %.1f s without valid samples",
+                     (now_us - s_last_touch_activity_us) / 1000000.0);
+            s_pressed = false;
+            s_moved = false;
+            s_tap_sequence_candidate = false;
         }
         process_pending_tap(esp_timer_get_time());
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(TOUCH_SAMPLE_INTERVAL_MS));

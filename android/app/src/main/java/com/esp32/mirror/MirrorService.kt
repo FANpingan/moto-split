@@ -42,6 +42,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
@@ -68,6 +70,7 @@ class MirrorService : Service() {
         private const val PIXEL_FORMAT_RGB332 = 2
         private const val CAPTURE_WIDTH = 480
         private const val MIN_FRAME_INTERVAL_MS = 50L
+        private const val IDLE_KEYFRAME_INTERVAL_MS = 1500L
         private const val VERTICAL_OFFSET_PX = 5
 
         private const val CONTROL_PROTOCOL_VERSION = 1
@@ -90,6 +93,8 @@ class MirrorService : Service() {
 
     private val sender = Executors.newSingleThreadExecutor()
     private val controlExecutor = Executors.newSingleThreadExecutor()
+    private val heartbeatExecutor: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor()
     private val sending = AtomicBoolean(false)
     private val retryHandler = Handler(Looper.getMainLooper())
     private val connectRetry = object : Runnable {
@@ -151,7 +156,10 @@ class MirrorService : Service() {
     private var fastMode = true
     private var sequence = 0
     private var lastFrameAt = 0L
+    @Volatile
+    private var lastSuccessfulSendAt = 0L
     private var consecutiveFailures = 0
+    @Volatile
     private var hasPreviousFrame = false
     @Volatile
     private var forceKeyframe = true
@@ -242,6 +250,7 @@ class MirrorService : Service() {
             return START_NOT_STICKY
         }
         startControlReceiver()
+        startIdleHeartbeat()
 
         val projectionManager =
             getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -491,10 +500,14 @@ class MirrorService : Service() {
         val sendStartedAt = SystemClock.elapsedRealtime()
         try {
             if (ensureConnected()) forceKeyframe = true
+            val now = SystemClock.elapsedRealtime()
             val viewportChanged = encodedViewportVersion != sentViewportVersion
+            val idleKeyframe =
+                lastSuccessfulSendAt == 0L ||
+                now - lastSuccessfulSendAt >= IDLE_KEYFRAME_INTERVAL_MS
             val fullFrame = forceKeyframe || !hasPreviousFrame ||
                 framesSinceKeyframe >= KEYFRAME_INTERVAL_FRAMES ||
-                viewportChanged
+                viewportChanged || idleKeyframe
             val pixelFormat =
                 if (fastMode) PIXEL_FORMAT_RGB332 else PIXEL_FORMAT_RGB565
             var recordCount = 0
@@ -660,6 +673,7 @@ class MirrorService : Service() {
             }
             hasPreviousFrame = true
             forceKeyframe = false
+            lastSuccessfulSendAt = SystemClock.elapsedRealtime()
             consecutiveFailures = 0
             sentFrames++
             totalRecords += recordCount
@@ -714,6 +728,24 @@ class MirrorService : Service() {
                 }
             }
         }
+    }
+
+    private fun startIdleHeartbeat() {
+        heartbeatExecutor.scheduleAtFixedRate({
+            if (!running || !hasPreviousFrame || sending.get()) return@scheduleAtFixedRate
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastSuccessfulSendAt < IDLE_KEYFRAME_INTERVAL_MS) {
+                return@scheduleAtFixedRate
+            }
+            if (!sending.compareAndSet(false, true)) {
+                return@scheduleAtFixedRate
+            }
+            try {
+                sender.execute { sendFrame() }
+            } catch (_: Exception) {
+                sending.set(false)
+            }
+        }, 500L, 500L, TimeUnit.MILLISECONDS)
     }
 
     private fun handleControlPacket(datagram: DatagramPacket) {
@@ -952,6 +984,7 @@ class MirrorService : Service() {
         wifiLock = null
         sender.shutdownNow()
         controlExecutor.shutdownNow()
+        heartbeatExecutor.shutdownNow()
         super.onDestroy()
     }
 }

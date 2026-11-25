@@ -186,7 +186,9 @@ static void udp_stream_task(void *arg)
              CONFIG_APP_MIRROR_TCP_PORT);
 
     bool have_sequence = false;
+    bool have_session = false;
     uint32_t last_sequence = 0;
+    uint32_t last_session_token = 0;
     uint32_t packet_count = 0;
     uint32_t frame_count = 0;
     uint8_t seen_datagrams[32] = {0};
@@ -230,6 +232,14 @@ static void udp_stream_task(void *arg)
         }
         mirror_control_set_peer(source.sin_addr.s_addr, control_port,
                                 session_token, viewport_version);
+        if (!have_session || session_token != last_session_token) {
+            have_session = true;
+            last_session_token = session_token;
+            have_sequence = false;
+            memset(seen_datagrams, 0, sizeof(seen_datagrams));
+            ESP_LOGI(TAG, "new video session token=%08lx",
+                     (unsigned long)session_token);
+        }
         if (have_sequence && sequence < last_sequence) {
             continue;
         }

@@ -95,6 +95,8 @@ static void control_task(void *argument)
              CONTROL_SOCKET_PORT);
 
     uint32_t sequence = 0;
+    uint32_t dropped_without_peer = 0;
+    int64_t last_drop_log_us = 0;
     for (;;) {
         control_event_t event;
         if (xQueueReceive(s_queue, &event, pdMS_TO_TICKS(250)) != pdTRUE) {
@@ -104,10 +106,20 @@ static void control_task(void *argument)
         int64_t now_us = esp_timer_get_time();
         if (!peer.ready || peer.phone_port == 0 ||
             now_us - peer.last_seen_us > CONTROL_PEER_TIMEOUT_US) {
-            ESP_LOGW(TAG, "drop control type=%u: no active video peer",
-                     event.type);
+            ++dropped_without_peer;
+            if (last_drop_log_us == 0 ||
+                now_us - last_drop_log_us > 5LL * 1000 * 1000) {
+                ESP_LOGW(TAG,
+                         "drop control events: no active video peer"
+                         " (suppressed=%lu)",
+                         (unsigned long)dropped_without_peer);
+                dropped_without_peer = 0;
+                last_drop_log_us = now_us;
+            }
             continue;
         }
+        dropped_without_peer = 0;
+        last_drop_log_us = 0;
 
         uint8_t packet[CONTROL_PACKET_SIZE] = {0};
         packet[0] = CONTROL_MAGIC_0;
