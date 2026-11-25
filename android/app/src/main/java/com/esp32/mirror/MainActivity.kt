@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
@@ -33,6 +34,7 @@ class MainActivity : Activity() {
     private lateinit var fastMode: CheckBox
     private lateinit var action: Button
     private lateinit var statusText: TextView
+    private lateinit var accessibilityStatus: TextView
     private var pendingStart = false
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusUpdater = object : Runnable {
@@ -75,7 +77,7 @@ class MainActivity : Activity() {
         root.addView(host, matchWrap())
 
         port = EditText(this).apply {
-            hint = "TCP port"
+            hint = "Mirror port"
             setText(prefs.getInt("port", 81).toString())
             inputType = InputType.TYPE_CLASS_NUMBER
             isSingleLine = true
@@ -99,6 +101,19 @@ class MainActivity : Activity() {
             isChecked = prefs.getBoolean("fast_mode", true)
         }
         root.addView(fastMode, matchWrap())
+
+        accessibilityStatus = TextView(this).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, pad / 2, 0, 0)
+        }
+        root.addView(accessibilityStatus, matchWrap())
+        root.addView(Button(this).apply {
+            text = "开启远程触控权限"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }, matchWrap())
 
         action = Button(this).apply {
             text = if (MirrorService.running) "停止传屏" else "开始传屏"
@@ -133,6 +148,12 @@ class MainActivity : Activity() {
     private fun updateServiceState() {
         action.text = if (MirrorService.running) "停止传屏" else "开始传屏"
         statusText.text = MirrorService.status
+        accessibilityStatus.text =
+            if (MirrorAccessibilityService.isEnabled(this)) {
+                "远程触控权限：已开启"
+            } else {
+                "远程触控权限：未开启"
+            }
     }
 
     private fun toggleMirror() {

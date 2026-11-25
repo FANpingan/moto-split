@@ -1,7 +1,9 @@
 # ESP32-C3 240x240 Screen Mirror
 
-这是一个纯传屏版本：ESP32-C3 建立 Wi-Fi 热点，Android 手机把当前屏幕缩放成
-240x240 画面，通过聚合 UDP 发送到开发板，GC9A01 屏幕直接显示。
+这是一个支持动态视野和反向触控的传屏版本：ESP32-C3 建立 Wi-Fi 热点，Android
+手机把当前屏幕按视野参数裁剪、缩放成 240x240 画面，通过聚合 UDP 发送到开发板，
+GC9A01 屏幕直接显示。圆盘触摸事件通过独立 UDP 控制通道返回手机，由 Android
+`AccessibilityService` 执行单击、滑动和长按。
 
 低延迟模式使用 RGB332，并把多个变化图像块合并到同一个 UDP 数据包中发送。开发板
 不会把一个 20x20 色块当成一个网络数据包，从而显著减少包数量、丢包和缺块。
@@ -16,15 +18,21 @@
 - Flash：4 MB，无 PSRAM
 - 屏幕：GC9A01，240x240 圆形 IPS
 - 屏幕引脚：SCLK GPIO6、MOSI GPIO7、DC GPIO2、CS GPIO10、背光 GPIO3
+- 触摸：CST816D 单点电容触摸，I2C 地址 `0x15`
+- 触摸引脚：SDA GPIO4、SCL GPIO5、RST GPIO1、INT GPIO0
 - USB 串口：COM19（以本机当前枚举为准）
 - ESP-IDF：`E:\Espressif\frameworks\esp-idf-v6.1.1`
 
 ## 目录
 
-- `main/main.c`：Wi-Fi 热点、聚合 UDP 接收、TCP 兼容路径和连接状态
+- `main/main.c`：Wi-Fi 热点、聚合 UDP 接收、视野握手、TCP 兼容路径
+- `main/touch_input.c`：CST816D 采样、手势识别和操作模式状态机
+- `main/mirror_control.c`：ESP32 到 Android 的轻量 UDP 控制通道
 - `main/mirror_display.c`：GC9A01 驱动和状态页
-- `main/mirror_protocol.h`：手机与 ESP32 之间的 20 字节帧头
-- `android/`：Android 屏幕采集和发送 App
+- `main/mirror_protocol.h`：视频协议和视野版本字段
+- `ViewportController.kt`：手机端裁剪、缩放、边界约束和坐标反算
+- `MirrorAccessibilityService.kt`：Android 无障碍手势注入
+- `android/`：Android 屏幕采集、视野管理和反向控制 App
 - `projects/wifi_status`：原时钟、鱼姬、余额和导航工程
 - `projects/wifi_status_clock_pet_backup`：原工程源码备份
 - `projects/wifi_status_clock_pet_backup_2026-11-24.zip`：原工程压缩备份
@@ -83,9 +91,11 @@ $env:Path="$env:JAVA_HOME\bin;$env:Path"
 2. 手机连接热点 `ESP32-MIRROR`，密码 `mirror1234`。
 3. Android 提示该热点不能上网时，选择继续保持连接，并使用移动数据上网。
 4. 打开 `ESP32 Screen Mirror`，保持地址 `192.168.4.1`、端口 `81`。
-5. 点击“开始传屏”，允许系统屏幕录制。
-6. 打开导航 App。导航需要网络时，确认手机仍连接 ESP32 且移动数据可用。
-7. 从通知栏可以停止传屏。
+5. 点击“开启远程触控权限”，在系统无障碍设置中启用 `ESP32 Screen Mirror`。
+   只查看画面、不需要反向控制时，可以跳过这一步。
+6. 返回 App，点击“开始传屏”，允许系统屏幕录制。
+7. 打开需要显示或控制的 App。需要网络时，确认手机仍连接 ESP32 且移动数据可用。
+8. 从通知栏可以停止传屏。
 
 默认启用中央裁切和 RGB332 极速模式，优先降低导航画面的延迟。选择“完整画面适配”
 可以查看手机完整屏幕，但圆形屏两侧或上下会出现较大的黑色区域。手机横屏后再开始
@@ -93,6 +103,26 @@ $env:Path="$env:JAVA_HOME\bin;$env:Path"
 颜色精度，可以关闭“极速模式”，改用 RGB565。
 
 如果颜色正确但红蓝颠倒，勾选“红蓝互换”后重新开始传屏。
+
+## 圆盘操作
+
+触摸硬件是 CST816D 单点触摸，不支持两指捏合。缩放由右上方的 `ZOOM` 入口配合
+单指上下拖动完成。设备启动后默认进入控制模式。
+
+| 位置 / 手势 | 视野模式（VIEW） | 控制模式（CTRL，默认） |
+| --- | --- | --- |
+| 普通单击 | 点击手机对应位置 | 点击手机对应位置 |
+| 单指拖动 | 平移手机取景区域 | 向手机发送同方向滑动 |
+| 双击画面 | 复位取景中心和缩放 | 不触发视野复位 |
+| 普通区域长按约 5 秒 | 不切换模式 | 进入视野模式 |
+| 普通区域连续轻点三次 | 返回控制模式 | 不切换模式 |
+| 右上方 `ZOOM` 区域轻点 | 进入/退出缩放调节 | 进入/退出缩放调节 |
+| 缩放调节时上下拖动 | 上拖放大、下拖缩小 | 上拖放大、下拖缩小 |
+
+模式切换或缩放状态变化后，画面顶部会短暂显示 `VIEW`、`CTRL` 和 `ZOOM+` 提示。
+进入视野模式或三击返回控制模式时，手机会短震一次作为模式切换反馈。
+视野模式下单击需要等待约 340 ms 以区分双击，控制模式单击立即发送。所有远程手势
+都会校验视野版本，手机端视野已经变化时，旧坐标手势会被丢弃，避免点错位置。
 
 没有手机时，也可以在已连接 ESP32 热点的电脑上运行内置测试画面：
 
@@ -117,23 +147,40 @@ CONFIG_APP_MIRROR_TCP_PORT=81
 
 ## 传屏协议
 
-UDP 和旧版 TCP 兼容路径共用端口 `81`。Android App 使用协议 v3：
+UDP 视频和旧版 TCP 兼容路径共用端口 `81`。Android App 使用协议 v4：
 
 ```text
 0   char[4]  "MIRU"
-4   uint16   protocol version = 3
+4   uint16   protocol version = 4
 6   uint16   pixel format（1=RGB565，2=RGB332）
 8   uint32   frame sequence
 12  uint8    datagram index
 13  uint8    datagram count
 14  uint16   本包 record 数量
 16  uint32   本包负载字节数
-20  连续排列的多个 tile record
+20  uint32   viewport version
+24  uint32   本次会话随机 token
+28  uint16   手机反向控制监听端口
+30  uint16   保留
+32  连续排列的多个 tile record
 ```
 
 每个 tile record 包含 `x、y、width、height` 和像素。一个 UDP 包通常装入多个
 tile record，避免逐色块发包。开发板逐记录更新对应区域，不保存完整帧缓冲，适合
 这块没有 PSRAM 的 ESP32-C3。
+
+ESP32 从有效视频包学习手机地址、控制端口和会话 token，再从 UDP 端口 `82`
+发送 40 字节控制消息。控制消息携带视野版本和 token；断线后只有新视频会话可以
+重新建立有效控制通道。控制通道只存在于 WPA2 加密的 ESP32 局域网中。
+
+## Android 权限说明
+
+反向点击、滑动和长按必须使用 Android 官方 `AccessibilityService`。普通应用无法
+在没有系统授权的情况下注入全局触摸事件。未开启无障碍权限时，传屏、拖动和缩放
+仍可正常使用，但手机上的远程点击和滑动不会执行，状态区会提示权限问题。
+
+无障碍服务只声明手势能力，不读取窗口文本，也不会尝试绕过 Android 的安全限制。
+导航、桌面和其他应用的远程操作能力可能受系统自身限制。
 
 ## 常见问题
 
@@ -169,5 +216,7 @@ idf.py -p COM19 -b 460800 flash
   `192.168.4.1`、TCP 端口为 `81`。
 - 启动后内部 8 位堆空闲约 192 KB，最大连续块约 112 KB。
 - Android Debug APK 已构建并通过 APK 签名校验。
-- Android v17 的聚合 UDP 发送和向下 2% 构图已在 Honor 手机上安装。此前的设备
-  日志确认持续收到 `MIRU` 帧；新版构图和长时间稳定性仍需人工目视验收。
+- v1.18 固件与 Android APK 已完成编译。
+- CST816D 是单点触摸；缩放使用右上角 `ZOOM` 加单指上下拖动，不支持双指。
+- 动态视野、反向点击、滑动和长按仍需在实体板、实体手机和已启用的无障碍权限下
+  进行最终交互验收。

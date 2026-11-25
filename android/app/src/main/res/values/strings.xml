@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ESP32 Screen Mirror</string>
+    <string name="accessibility_description">允许 ESP32 圆盘向本机发送单击、滑动和长按手势。</string>
+</resources>

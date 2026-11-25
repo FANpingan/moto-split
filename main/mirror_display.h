@@ -12,6 +12,8 @@
 esp_err_t mirror_display_init(void);
 void mirror_display_status(const char *headline, const char *detail,
                            uint16_t accent);
+esp_err_t mirror_display_draw_control_overlay(bool control_mode,
+                                              bool zoom_adjust);
 
 size_t mirror_display_chunk_capacity(void);
 esp_err_t mirror_display_draw_tile(int x, int y, int width, int height,

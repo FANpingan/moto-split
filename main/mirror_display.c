@@ -401,6 +401,25 @@ void mirror_display_status(const char *headline, const char *detail,
     draw_centered_text(207, password, 1, COLOR_MUTED, COLOR_BG);
 }
 
+esp_err_t mirror_display_draw_control_overlay(bool control_mode,
+                                              bool zoom_adjust)
+{
+    if (s_lcd == NULL || s_band_buffer == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const char *mode_text = control_mode ? "CTRL" : "VIEW";
+    uint16_t mode_color = control_mode ? COLOR_GREEN : COLOR_ICE;
+    ESP_RETURN_ON_ERROR(fill_rect(44, 54, 56, 13, COLOR_BG), TAG,
+                        "draw mode chip background failed");
+    ESP_RETURN_ON_ERROR(draw_text(47, 57, mode_text, 1, mode_color,
+                                  COLOR_BG),
+                        TAG, "draw mode chip text failed");
+    ESP_RETURN_ON_ERROR(fill_rect(140, 54, 56, 13, COLOR_BG), TAG,
+                        "draw zoom chip background failed");
+    return draw_text(143, 57, zoom_adjust ? "ZOOM+" : "ZOOM",
+                     1, zoom_adjust ? COLOR_GREEN : COLOR_MUTED, COLOR_BG);
+}
+
 size_t mirror_display_chunk_capacity(void)
 {
     return LCD_MAX_BAND_BYTES;

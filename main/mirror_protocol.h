@@ -7,8 +7,9 @@
 #define MIRROR_PROTOCOL_MAGIC_2 'R'
 #define MIRROR_PROTOCOL_MAGIC_3 'R'
 #define MIRROR_PROTOCOL_VERSION 2
-#define MIRROR_UDP_PROTOCOL_VERSION 3
+#define MIRROR_UDP_PROTOCOL_VERSION 4
 #define MIRROR_HEADER_SIZE 20
+#define MIRROR_UDP_HEADER_SIZE 32
 #define MIRROR_PIXEL_FORMAT_RGB332 2
 #define MIRROR_TILE_SIZE 20
 #define MIRROR_TILE_RECORD_HEADER_SIZE 4
@@ -35,14 +36,18 @@
  *
  * UDP fast path (aggregated tile records):
  *   0  char[4]  "MIRU"
- *   4  uint16   protocol version = 3
+ *   4  uint16   protocol version = 4
  *   6  uint16   pixel format
  *   8  uint32   frame sequence
  *  12  uint8    datagram index
  *  13  uint8    datagram count
  *  14  uint16   record count in this datagram
  *  16  uint32   payload size
- *  20  repeated tile records:
+ *  20  uint32   viewport version
+ *  24  uint32   session token
+ *  28  uint16   Android reverse-control UDP port
+ *  30  uint16   reserved
+ *  32  repeated tile records:
  *        uint8 x, uint8 y, uint8 width, uint8 height
  *        width * height pixels
  *

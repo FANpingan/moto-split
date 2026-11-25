@@ -19,8 +19,10 @@
 #include "freertos/task.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
+#include "mirror_control.h"
 #include "mirror_display.h"
 #include "mirror_protocol.h"
+#include "touch_input.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
@@ -195,7 +197,7 @@ static void udp_stream_task(void *arg)
         int received = recvfrom(socket_fd, packet,
                                 mirror_display_chunk_capacity(), 0,
                                 (struct sockaddr *)&source, &source_length);
-        if (received < MIRROR_HEADER_SIZE) {
+        if (received < MIRROR_UDP_HEADER_SIZE) {
             continue;
         }
         if (packet[0] != 'M' || packet[1] != 'I' ||
@@ -213,15 +215,21 @@ static void udp_stream_task(void *arg)
         uint8_t datagram_count = packet[13];
         uint16_t record_count = read_le16(packet + 14);
         uint32_t payload_size = read_le32(packet + 16);
+        uint32_t viewport_version = read_le32(packet + 20);
+        uint32_t session_token = read_le32(packet + 24);
+        uint16_t control_port = read_le16(packet + 28);
         size_t tile_record_size =
             MIRROR_TILE_RECORD_HEADER_SIZE +
             (size_t)MIRROR_TILE_SIZE * MIRROR_TILE_SIZE * tile_pixel_bytes;
         if (tile_pixel_bytes == 0 ||
             datagram_count == 0 || datagram_index >= datagram_count ||
             payload_size != (uint32_t)record_count * tile_record_size ||
-            received != MIRROR_HEADER_SIZE + (int)payload_size) {
+            control_port == 0 || session_token == 0 ||
+            received != MIRROR_UDP_HEADER_SIZE + (int)payload_size) {
             continue;
         }
+        mirror_control_set_peer(source.sin_addr.s_addr, control_port,
+                                session_token, viewport_version);
         if (have_sequence && sequence < last_sequence) {
             continue;
         }
@@ -240,7 +248,7 @@ static void udp_stream_task(void *arg)
         }
         *seen_byte |= seen_mask;
 
-        size_t offset = MIRROR_HEADER_SIZE;
+        size_t offset = MIRROR_UDP_HEADER_SIZE;
         bool records_ok = true;
         for (uint16_t record = 0; record < record_count; ++record) {
             int x = packet[offset];
@@ -272,6 +280,9 @@ static void udp_stream_task(void *arg)
         }
         if (!records_ok) {
             continue;
+        }
+        if (datagram_index + 1 == datagram_count) {
+            mirror_input_render_overlay_if_needed();
         }
         ++packet_count;
         if (packet_count % 500 == 0) {
@@ -468,6 +479,12 @@ void app_main(void)
     mirror_display_status("STARTING WIFI", CONFIG_APP_MIRROR_AP_SSID,
                           MIRROR_COLOR_ICE);
     wifi_init_ap();
+    mirror_control_init();
+    esp_err_t touch_err = mirror_input_init();
+    if (touch_err != ESP_OK) {
+        ESP_LOGW(TAG, "touch unavailable, mirror-only mode: %s",
+                 esp_err_to_name(touch_err));
+    }
 
     BaseType_t created =
         xTaskCreate(mirror_server_task, "mirror_server", 8192, NULL, 5, NULL);
@@ -476,6 +493,6 @@ void app_main(void)
         xTaskCreate(udp_stream_task, "mirror_udp", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_LOGI(TAG,
-             "mirror ready: join %s and stream RGB565-BE to port %d",
+             "mirror ready: join %s and stream UDP v4 to port %d",
              CONFIG_APP_MIRROR_AP_SSID, CONFIG_APP_MIRROR_TCP_PORT);
 }

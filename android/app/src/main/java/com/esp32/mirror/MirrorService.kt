@@ -1,5 +1,6 @@
 package com.esp32.mirror
 
+import android.accessibilityservice.GestureDescription
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -26,17 +28,24 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import android.view.WindowManager
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class MirrorService : Service() {
     companion object {
@@ -50,8 +59,8 @@ class MirrorService : Service() {
         private const val TILE_COUNT = TILE_GRID * TILE_GRID
         private const val TILE_DATA_BYTES = TILE_SIZE * TILE_SIZE * 2
         private const val TILE_RECORD_BYTES = 4 + TILE_DATA_BYTES
-        private const val UDP_PROTOCOL_VERSION = 3
-        private const val UDP_HEADER_SIZE = 20
+        private const val UDP_PROTOCOL_VERSION = 4
+        private const val UDP_HEADER_SIZE = 32
         private const val UDP_MAX_PAYLOAD = 1280
         private const val DATAGRAM_PAUSE_MS = 2L
         private const val KEYFRAME_INTERVAL_FRAMES = 60
@@ -59,14 +68,28 @@ class MirrorService : Service() {
         private const val PIXEL_FORMAT_RGB332 = 2
         private const val CAPTURE_WIDTH = 480
         private const val MIN_FRAME_INTERVAL_MS = 50L
-        private const val VERTICAL_OFFSET_FRACTION = 0.02f
-        @Volatile var running = false
+        private const val VERTICAL_OFFSET_PX = 5
+
+        private const val CONTROL_PROTOCOL_VERSION = 1
+        private const val CONTROL_PACKET_SIZE = 40
+        private const val CONTROL_PAN = 1
+        private const val CONTROL_ZOOM = 2
+        private const val CONTROL_RESET = 3
+        private const val CONTROL_TAP = 4
+        private const val CONTROL_SWIPE = 5
+        private const val CONTROL_LONG_PRESS = 6
+        private const val CONTROL_MODE_SWITCH = 7
+
+        @Volatile
+        var running = false
             private set
-        @Volatile var status = "未启动"
+        @Volatile
+        var status = "未启动"
             private set
     }
 
     private val sender = Executors.newSingleThreadExecutor()
+    private val controlExecutor = Executors.newSingleThreadExecutor()
     private val sending = AtomicBoolean(false)
     private val retryHandler = Handler(Looper.getMainLooper())
     private val connectRetry = object : Runnable {
@@ -84,6 +107,7 @@ class MirrorService : Service() {
             }
         }
     }
+
     private val pixels = IntArray(OUTPUT_SIZE * OUTPUT_SIZE)
     private val currentRgb565 = ShortArray(OUTPUT_SIZE * OUTPUT_SIZE)
     private val previousRgb565 = ShortArray(OUTPUT_SIZE * OUTPUT_SIZE)
@@ -102,28 +126,34 @@ class MirrorService : Service() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         isDither = true
     }
+    private val viewport = ViewportController(OUTPUT_SIZE, VERTICAL_OFFSET_PX)
     private var captureBitmap: Bitmap? = null
 
-    private lateinit var projection: MediaProjection
-    private lateinit var projectionCallback: MediaProjection.Callback
+    private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
+    private var displayManager: DisplayManager? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var captureRestartScheduled = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+
     private var udpSocket: DatagramSocket? = null
+    private var controlSocket: DatagramSocket? = null
     private var udpAddress: InetAddress? = null
     private var resolvedHost: String? = null
     private var host = "192.168.4.1"
     private var port = 81
-    private var centerCrop = false
+    private var centerCrop = true
     private var swapRedBlue = false
     private var fastMode = true
     private var sequence = 0
     private var lastFrameAt = 0L
     private var consecutiveFailures = 0
     private var hasPreviousFrame = false
+    @Volatile
     private var forceKeyframe = true
     private var processedFrames = 0L
     private var sentFrames = 0L
@@ -131,6 +161,25 @@ class MirrorService : Service() {
     private var totalSendMs = 0L
     private var totalRecords = 0L
     private var framesSinceKeyframe = 0
+    @Volatile
+    private var encodedViewportVersion = 1
+    private var sentViewportVersion = -1
+    @Volatile
+    private var captureImageWidth = 0
+    @Volatile
+    private var captureImageHeight = 0
+    private var sessionToken = 1
+    private var lastControlSequence = -1L
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            scheduleCaptureRestart()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -141,11 +190,14 @@ class MirrorService : Service() {
         }
         if (running) return START_STICKY
 
-        host = intent?.getStringExtra("host")?.trim().orEmpty().ifEmpty { "192.168.4.1" }
+        host = intent?.getStringExtra("host")?.trim().orEmpty()
+            .ifEmpty { "192.168.4.1" }
         port = intent?.getIntExtra("port", 81)?.coerceIn(1, 65535) ?: 81
         centerCrop = intent?.getBooleanExtra("crop", true) ?: true
         swapRedBlue = intent?.getBooleanExtra("swap_rb", false) ?: false
         fastMode = intent?.getBooleanExtra("fast_mode", true) ?: true
+        viewport.setCoverMode(centerCrop)
+        sessionToken = SecureRandom().nextInt().let { if (it == 0) 1 else it }
         val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
         @Suppress("DEPRECATION")
         val resultData = intent?.getParcelableExtra<Intent>("resultData")
@@ -163,10 +215,15 @@ class MirrorService : Service() {
         framesSinceKeyframe = 0
 
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "esp32mirror:capture").apply {
+        wakeLock = power.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "esp32mirror:capture"
+        ).apply {
             acquire()
         }
-        val wifiManager = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val wifiManager =
+            applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        @Suppress("DEPRECATION")
         wifiLock = wifiManager.createWifiLock(
             WifiManager.WIFI_MODE_FULL_HIGH_PERF,
             "esp32mirror:wifi"
@@ -175,19 +232,31 @@ class MirrorService : Service() {
             acquire()
         }
 
+        try {
+            controlSocket = DatagramSocket(0).apply {
+                soTimeout = 500
+            }
+        } catch (error: Exception) {
+            status = "控制通道创建失败：${error.message}"
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startControlReceiver()
+
         val projectionManager =
             getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = projectionManager.getMediaProjection(resultCode, resultData)
-            ?: run {
-                stopSelf()
-                return START_NOT_STICKY
-            }
+        if (projection == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         projectionCallback = object : MediaProjection.Callback() {
             override fun onStop() {
                 stopSelf()
             }
+        }.also {
+            projection?.registerCallback(it, Handler(Looper.getMainLooper()))
         }
-        projection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
 
         try {
             startCapture()
@@ -202,7 +271,16 @@ class MirrorService : Service() {
     }
 
     private fun startCapture() {
-        val metrics = if (Build.VERSION.SDK_INT >= 30) {
+        captureThread = HandlerThread("screen-capture").also { it.start() }
+        captureHandler = Handler(requireNotNull(captureThread).looper)
+        displayManager =
+            getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        displayManager?.registerDisplayListener(displayListener, captureHandler)
+        createCaptureSurface()
+    }
+
+    private fun currentScreenSize(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= 30) {
             val manager = getSystemService(WINDOW_SERVICE) as WindowManager
             val bounds = manager.currentWindowMetrics.bounds
             bounds.width() to bounds.height()
@@ -211,14 +289,19 @@ class MirrorService : Service() {
             val metrics = resources.displayMetrics
             metrics.widthPixels to metrics.heightPixels
         }
-        val sourceWidth = CAPTURE_WIDTH.coerceAtMost(metrics.first)
+    }
+
+    private fun createCaptureSurface() {
+        val (screenWidth, screenHeight) = currentScreenSize()
+        val sourceWidth = CAPTURE_WIDTH.coerceAtMost(screenWidth)
         val sourceHeight = max(
             2,
-            (metrics.second.toLong() * sourceWidth / metrics.first).toInt()
+            (screenHeight.toLong() * sourceWidth / screenWidth).toInt()
         )
 
-        captureThread = HandlerThread("screen-capture").also { it.start() }
-        captureHandler = Handler(requireNotNull(captureThread).looper)
+        virtualDisplay?.release()
+        imageReader?.close()
+
         imageReader = ImageReader.newInstance(
             sourceWidth,
             sourceHeight,
@@ -239,7 +322,7 @@ class MirrorService : Service() {
             }
         }, captureHandler)
 
-        virtualDisplay = projection.createVirtualDisplay(
+        virtualDisplay = projection?.createVirtualDisplay(
             "ESP32Mirror",
             sourceWidth,
             sourceHeight,
@@ -249,13 +332,36 @@ class MirrorService : Service() {
             null,
             captureHandler
         )
+        forceKeyframe = true
+    }
+
+    private fun scheduleCaptureRestart() {
+        if (captureRestartScheduled) return
+        captureRestartScheduled = true
+        captureHandler?.postDelayed({
+            captureRestartScheduled = false
+            if (!running) return@postDelayed
+            val (screenWidth, screenHeight) = currentScreenSize()
+            val expectedHeight = max(
+                2,
+                (screenHeight.toLong() * CAPTURE_WIDTH.coerceAtMost(screenWidth) /
+                    screenWidth).toInt()
+            )
+            if (captureImageWidth != CAPTURE_WIDTH.coerceAtMost(screenWidth) ||
+                captureImageHeight != expectedHeight ||
+                (captureImageWidth > captureImageHeight) !=
+                (screenWidth > screenHeight)
+            ) {
+                createCaptureSurface()
+            }
+        }, 300)
     }
 
     private fun processImage(image: Image) {
-        val processStartedAt = android.os.SystemClock.elapsedRealtime()
+        val processStartedAt = SystemClock.elapsedRealtime()
         var handedOff = false
         try {
-            val now = android.os.SystemClock.elapsedRealtime()
+            val now = SystemClock.elapsedRealtime()
             if (!sending.compareAndSet(false, true)) return
             if (now - lastFrameAt < MIN_FRAME_INTERVAL_MS) {
                 sending.set(false)
@@ -276,6 +382,8 @@ class MirrorService : Service() {
                 sending.set(false)
                 return
             }
+            captureImageWidth = width
+            captureImageHeight = height
             val paddedWidth = rowStride / 4
             val padded = captureBitmap
                 ?.takeIf { it.width == paddedWidth && it.height == height }
@@ -290,30 +398,22 @@ class MirrorService : Service() {
             plane.buffer.rewind()
             padded.copyPixelsFromBuffer(plane.buffer)
 
+            val view = viewport.snapshot(width, height)
+            encodedViewportVersion = view.version
             outputCanvas.drawColor(Color.BLACK)
-            val fitScale = min(
-                OUTPUT_SIZE.toFloat() / width,
-                OUTPUT_SIZE.toFloat() / height
+            sourceRect.set(
+                view.sourceLeft,
+                view.sourceTop,
+                view.sourceRight,
+                view.sourceBottom
             )
-            val fillScale = max(
-                OUTPUT_SIZE.toFloat() / width,
-                OUTPUT_SIZE.toFloat() / height
+            destinationRect.set(
+                view.destinationLeft,
+                view.destinationTop,
+                view.destinationRight,
+                view.destinationBottom
             )
-            val scale = if (centerCrop) fillScale else fitScale
-            val drawWidth = (width * scale).toInt()
-            val drawHeight = (height * scale).toInt()
-            val left = (OUTPUT_SIZE - drawWidth) / 2
-            val verticalOffset =
-                (OUTPUT_SIZE * VERTICAL_OFFSET_FRACTION).toInt()
-            val top = (OUTPUT_SIZE - drawHeight) / 2 + verticalOffset
-            sourceRect.set(0, 0, width, height)
-            destinationRect.set(left, top, left + drawWidth, top + drawHeight)
-            outputCanvas.drawBitmap(
-                padded,
-                sourceRect,
-                destinationRect,
-                paint
-            )
+            outputCanvas.drawBitmap(padded, sourceRect, destinationRect, paint)
 
             outputBitmap.getPixels(
                 pixels,
@@ -324,48 +424,45 @@ class MirrorService : Service() {
                 OUTPUT_SIZE,
                 OUTPUT_SIZE
             )
-            if (swapRedBlue) {
-                for (index in pixels.indices) {
-                    val color = pixels[index]
-                    val r = color and 0xFF
-                    val g = (color shr 8) and 0xFF
-                    val b = (color shr 16) and 0xFF
-                    if (fastMode) {
-                        currentRgb332[index] =
-                            (((r shr 5) shl 5) or ((g shr 5) shl 2) or
-                                (b shr 6)).toByte()
-                    } else {
-                        val value =
-                            ((r shr 3) shl 11) or ((g shr 2) shl 5) or (b shr 3)
-                        currentRgb565[index] = value.toShort()
-                    }
-                }
-            } else {
-                for (index in pixels.indices) {
-                    val color = pixels[index]
-                    val r = (color shr 16) and 0xFF
-                    val g = (color shr 8) and 0xFF
-                    val b = color and 0xFF
-                    if (fastMode) {
-                        currentRgb332[index] =
-                            (((r shr 5) shl 5) or ((g shr 5) shl 2) or
-                                (b shr 6)).toByte()
-                    } else {
-                        val value =
-                            ((r shr 3) shl 11) or ((g shr 2) shl 5) or (b shr 3)
-                        currentRgb565[index] = value.toShort()
-                    }
-                }
-            }
+            encodePixels()
 
             handedOff = true
             processedFrames++
-            totalProcessMs +=
-                android.os.SystemClock.elapsedRealtime() - processStartedAt
+            totalProcessMs += SystemClock.elapsedRealtime() - processStartedAt
             sender.execute { sendFrame() }
         } finally {
             if (!handedOff) sending.set(false)
             image.close()
+        }
+    }
+
+    private fun encodePixels() {
+        for (index in pixels.indices) {
+            val color = pixels[index]
+            if (swapRedBlue) {
+                val r = color and 0xFF
+                val g = (color shr 8) and 0xFF
+                val b = (color shr 16) and 0xFF
+                encodeColor(index, r, g, b)
+            } else {
+                encodeColor(
+                    index,
+                    (color shr 16) and 0xFF,
+                    (color shr 8) and 0xFF,
+                    color and 0xFF
+                )
+            }
+        }
+    }
+
+    private fun encodeColor(index: Int, r: Int, g: Int, b: Int) {
+        if (fastMode) {
+            currentRgb332[index] =
+                (((r shr 5) shl 5) or ((g shr 5) shl 2) or (b shr 6)).toByte()
+        } else {
+            val value =
+                ((r shr 3) shl 11) or ((g shr 2) shl 5) or (b shr 3)
+            currentRgb565[index] = value.toShort()
         }
     }
 
@@ -391,71 +488,105 @@ class MirrorService : Service() {
     }
 
     private fun sendFrame() {
-        val sendStartedAt = android.os.SystemClock.elapsedRealtime()
+        val sendStartedAt = SystemClock.elapsedRealtime()
         try {
             if (ensureConnected()) forceKeyframe = true
-            val fullFrame =
-                forceKeyframe || !hasPreviousFrame ||
-                    framesSinceKeyframe >= KEYFRAME_INTERVAL_FRAMES
+            val viewportChanged = encodedViewportVersion != sentViewportVersion
+            val fullFrame = forceKeyframe || !hasPreviousFrame ||
+                framesSinceKeyframe >= KEYFRAME_INTERVAL_FRAMES ||
+                viewportChanged
             val pixelFormat =
                 if (fastMode) PIXEL_FORMAT_RGB332 else PIXEL_FORMAT_RGB565
             var recordCount = 0
             var packetOffset = 4
 
-            for (tileY in 0 until TILE_GRID) {
-                for (tileX in 0 until TILE_GRID) {
-                    val x = tileX * TILE_SIZE
-                    val y = tileY * TILE_SIZE
-                    var changed = fullFrame
-                    if (!changed) {
-                        compare@ for (row in 0 until TILE_SIZE) {
-                            val source = (y + row) * OUTPUT_SIZE + x
-                            for (column in 0 until TILE_SIZE) {
-                                val different = if (fastMode) {
-                                    currentRgb332[source + column] !=
-                                        previousRgb332[source + column]
-                                } else {
-                                    currentRgb565[source + column] !=
-                                        previousRgb565[source + column]
+            if (!viewportChanged) {
+                for (tileY in 0 until TILE_GRID) {
+                    for (tileX in 0 until TILE_GRID) {
+                        val x = tileX * TILE_SIZE
+                        val y = tileY * TILE_SIZE
+                        var changed = fullFrame
+                        if (!changed) {
+                            compare@ for (row in 0 until TILE_SIZE) {
+                                val source = (y + row) * OUTPUT_SIZE + x
+                                for (column in 0 until TILE_SIZE) {
+                                    val different = if (fastMode) {
+                                        currentRgb332[source + column] !=
+                                            previousRgb332[source + column]
+                                    } else {
+                                        currentRgb565[source + column] !=
+                                            previousRgb565[source + column]
+                                    }
+                                    if (different) {
+                                        changed = true
+                                        break@compare
+                                    }
                                 }
-                                if (different) {
-                                    changed = true
-                                    break@compare
+                            }
+                        }
+                        if (!changed) continue
+                        packet[packetOffset++] = x.toByte()
+                        packet[packetOffset++] = y.toByte()
+                        packet[packetOffset++] = TILE_SIZE.toByte()
+                        packet[packetOffset++] = TILE_SIZE.toByte()
+                        if (fastMode) {
+                            for (row in 0 until TILE_SIZE) {
+                                val source = (y + row) * OUTPUT_SIZE + x
+                                for (column in 0 until TILE_SIZE) {
+                                    packet[packetOffset++] =
+                                        currentRgb332[source + column]
+                                }
+                            }
+                        } else {
+                            for (row in 0 until TILE_SIZE) {
+                                val source = (y + row) * OUTPUT_SIZE + x
+                                for (column in 0 until TILE_SIZE) {
+                                    val value =
+                                        currentRgb565[source + column].toInt()
+                                    packet[packetOffset++] =
+                                        (value ushr 8).toByte()
+                                    packet[packetOffset++] = value.toByte()
+                                }
+                            }
+                        }
+                        recordCount++
+                    }
+                }
+            } else {
+                recordCount = TILE_COUNT
+                for (tileY in 0 until TILE_GRID) {
+                    for (tileX in 0 until TILE_GRID) {
+                        val x = tileX * TILE_SIZE
+                        val y = tileY * TILE_SIZE
+                        packet[packetOffset++] = x.toByte()
+                        packet[packetOffset++] = y.toByte()
+                        packet[packetOffset++] = TILE_SIZE.toByte()
+                        packet[packetOffset++] = TILE_SIZE.toByte()
+                        if (fastMode) {
+                            for (row in 0 until TILE_SIZE) {
+                                val source = (y + row) * OUTPUT_SIZE + x
+                                for (column in 0 until TILE_SIZE) {
+                                    packet[packetOffset++] =
+                                        currentRgb332[source + column]
+                                }
+                            }
+                        } else {
+                            for (row in 0 until TILE_SIZE) {
+                                val source = (y + row) * OUTPUT_SIZE + x
+                                for (column in 0 until TILE_SIZE) {
+                                    val value =
+                                        currentRgb565[source + column].toInt()
+                                    packet[packetOffset++] =
+                                        (value ushr 8).toByte()
+                                    packet[packetOffset++] = value.toByte()
                                 }
                             }
                         }
                     }
-                    if (!changed) continue
-
-                    packet[packetOffset++] = x.toByte()
-                    packet[packetOffset++] = y.toByte()
-                    packet[packetOffset++] = TILE_SIZE.toByte()
-                    packet[packetOffset++] = TILE_SIZE.toByte()
-                    if (fastMode) {
-                        for (row in 0 until TILE_SIZE) {
-                            val source = (y + row) * OUTPUT_SIZE + x
-                            for (column in 0 until TILE_SIZE) {
-                                packet[packetOffset++] =
-                                    currentRgb332[source + column]
-                            }
-                        }
-                    } else {
-                        for (row in 0 until TILE_SIZE) {
-                            val source = (y + row) * OUTPUT_SIZE + x
-                            for (column in 0 until TILE_SIZE) {
-                                val value =
-                                    currentRgb565[source + column].toInt()
-                                packet[packetOffset++] =
-                                    (value ushr 8).toByte()
-                                packet[packetOffset++] = value.toByte()
-                            }
-                        }
-                    }
-                    recordCount++
                 }
             }
 
-            if (recordCount == 0) {
+            if (recordCount == 0 && !viewportChanged) {
                 status = "传屏中，画面无变化"
                 return
             }
@@ -469,16 +600,19 @@ class MirrorService : Service() {
             val recordsPerDatagram =
                 (UDP_MAX_PAYLOAD / tileRecordBytes).coerceAtLeast(1)
             val datagramCount =
-                (recordCount + recordsPerDatagram - 1) / recordsPerDatagram
+                if (recordCount == 0) 1
+                else (recordCount + recordsPerDatagram - 1) / recordsPerDatagram
             val socket = requireNotNull(udpSocket)
             val address = requireNotNull(udpAddress)
+            val ctrlPort = requireNotNull(controlSocket).localPort
             val datagram =
                 DatagramPacket(udpPacket, UDP_HEADER_SIZE, address, port)
 
             for (datagramIndex in 0 until datagramCount) {
                 val firstRecord = datagramIndex * recordsPerDatagram
                 val recordsInDatagram =
-                    min(recordsPerDatagram, recordCount - firstRecord)
+                    if (recordCount == 0) 0
+                    else min(recordsPerDatagram, recordCount - firstRecord)
                 val payloadSize = recordsInDatagram * tileRecordBytes
                 ByteBuffer.wrap(udpPacket)
                     .order(ByteOrder.LITTLE_ENDIAN)
@@ -493,24 +627,31 @@ class MirrorService : Service() {
                     .put(datagramCount.toByte())
                     .putShort(recordsInDatagram.toShort())
                     .putInt(payloadSize)
-                System.arraycopy(
-                    packet,
-                    4 + firstRecord * tileRecordBytes,
-                    udpPacket,
-                    UDP_HEADER_SIZE,
-                    payloadSize
-                )
+                    .putInt(encodedViewportVersion)
+                    .putInt(sessionToken)
+                    .putShort(ctrlPort.toShort())
+                    .putShort(0)
+                if (payloadSize > 0) {
+                    System.arraycopy(
+                        packet,
+                        4 + firstRecord * tileRecordBytes,
+                        udpPacket,
+                        UDP_HEADER_SIZE,
+                        payloadSize
+                    )
+                }
                 datagram.length = UDP_HEADER_SIZE + payloadSize
                 socket.send(datagram)
-                if (fullFrame) {
+                if (fullFrame && recordCount > 0) {
                     socket.send(datagram)
                 }
                 if (datagramIndex + 1 < datagramCount) {
-                    android.os.SystemClock.sleep(DATAGRAM_PAUSE_MS)
+                    SystemClock.sleep(DATAGRAM_PAUSE_MS)
                 }
             }
             sequence++
             framesSinceKeyframe = if (fullFrame) 0 else framesSinceKeyframe + 1
+            sentViewportVersion = encodedViewportVersion
 
             if (fastMode) {
                 currentRgb332.copyInto(previousRgb332)
@@ -522,10 +663,9 @@ class MirrorService : Service() {
             consecutiveFailures = 0
             sentFrames++
             totalRecords += recordCount
-            totalSendMs +=
-                android.os.SystemClock.elapsedRealtime() - sendStartedAt
+            totalSendMs += SystemClock.elapsedRealtime() - sendStartedAt
             val mode = if (fastMode) "8位" else "16位"
-            status = "UDP 聚合传屏，第 $sequence 帧，${recordCount} 块，$mode"
+            status = "UDP v4 传屏，第 $sequence 帧，${recordCount} 块，$mode，视野 v$encodedViewportVersion"
             if (sentFrames % 20L == 0L) {
                 Log.i(
                     "ESP32MirrorStats",
@@ -549,11 +689,201 @@ class MirrorService : Service() {
         }
     }
 
+    private fun startControlReceiver() {
+        controlExecutor.execute {
+            val buffer = ByteArray(128)
+            while (running) {
+                val socket = controlSocket
+                if (socket == null || socket.isClosed) {
+                    SystemClock.sleep(200)
+                    continue
+                }
+                val datagram = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(datagram)
+                    handleControlPacket(datagram)
+                } catch (_: SocketTimeoutException) {
+                } catch (error: Exception) {
+                    if (running) {
+                        Log.w(
+                            "ESP32MirrorControl",
+                            "control receive failed: ${error.message}"
+                        )
+                        SystemClock.sleep(200)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleControlPacket(datagram: DatagramPacket) {
+        if (datagram.length < CONTROL_PACKET_SIZE) return
+        val buffer = ByteBuffer.wrap(
+            datagram.data,
+            datagram.offset,
+            datagram.length
+        ).order(ByteOrder.LITTLE_ENDIAN)
+        val magic0 = buffer.get()
+        val magic1 = buffer.get()
+        val magic2 = buffer.get()
+        val magic3 = buffer.get()
+        if (magic0 != 'M'.code.toByte() ||
+            magic1 != 'I'.code.toByte() ||
+            magic2 != 'R'.code.toByte() ||
+            magic3 != 'C'.code.toByte()
+        ) {
+            return
+        }
+        if (buffer.short.toInt() and 0xFFFF != CONTROL_PROTOCOL_VERSION) return
+        val type = buffer.short.toInt() and 0xFFFF
+        val controlSequence = buffer.int.toLong() and 0xFFFFFFFFL
+        val viewportVersion = buffer.int
+        val token = buffer.int
+        if (token != sessionToken) return
+        if (lastControlSequence >= 0 &&
+            controlSequence <= lastControlSequence &&
+            lastControlSequence - controlSequence < 1_000_000
+        ) {
+            return
+        }
+        lastControlSequence = controlSequence
+        val args = FloatArray(5) { buffer.float }
+
+        when (type) {
+            CONTROL_PAN -> {
+                viewport.panByLcdPixels(args[0], args[1])
+                forceKeyframe = true
+            }
+            CONTROL_ZOOM -> {
+                viewport.zoomBy(args[0], args[1], args[2])
+                forceKeyframe = true
+            }
+            CONTROL_RESET -> {
+                viewport.reset()
+                forceKeyframe = true
+                status = "视野已复位"
+            }
+            CONTROL_TAP -> dispatchRemoteGesture(
+                type = "单击",
+                viewportVersion = viewportVersion,
+                startX = args[0],
+                startY = args[1],
+                endX = args[0],
+                endY = args[1],
+                durationMs = 60L
+            )
+            CONTROL_SWIPE -> dispatchRemoteGesture(
+                type = "滑动",
+                viewportVersion = viewportVersion,
+                startX = args[0],
+                startY = args[1],
+                endX = args[2],
+                endY = args[3],
+                durationMs = args[4].roundToInt().toLong().coerceIn(120L, 2000L)
+            )
+            CONTROL_LONG_PRESS -> dispatchRemoteGesture(
+                type = "长按",
+                viewportVersion = viewportVersion,
+                startX = args[0],
+                startY = args[1],
+                endX = args[0],
+                endY = args[1],
+                durationMs = args[2].roundToInt().toLong().coerceIn(600L, 1500L)
+            )
+            CONTROL_MODE_SWITCH -> {
+                vibrateModeSwitch()
+                status = if (args[0] >= 0.5f) "控制模式：手势直接操作手机"
+                else "视野模式：拖动查看画面"
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibrateModeSwitch() {
+        try {
+            val vibrator =
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val manager = getSystemService(
+                        Context.VIBRATOR_MANAGER_SERVICE
+                    ) as VibratorManager
+                    manager.defaultVibrator
+                } else {
+                    getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                }
+            if (!vibrator.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(
+                        90L,
+                        VibrationEffect.DEFAULT_AMPLITUDE
+                    )
+                )
+            } else {
+                vibrator.vibrate(90L)
+            }
+        } catch (error: Exception) {
+            Log.w(
+                "ESP32MirrorControl",
+                "mode switch vibration failed: ${error.message}"
+            )
+        }
+    }
+
+    private fun dispatchRemoteGesture(
+        type: String,
+        viewportVersion: Int,
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long
+    ) {
+        if (viewportVersion != viewport.currentVersion()) {
+            Log.w(
+                "ESP32MirrorControl",
+                "drop stale $type gesture: packet_v=$viewportVersion current_v=${viewport.currentVersion()}"
+            )
+            return
+        }
+        val sourceWidth = captureImageWidth
+        val sourceHeight = captureImageHeight
+        if (sourceWidth <= 0 || sourceHeight <= 0) return
+        val snapshot = viewport.snapshot(sourceWidth, sourceHeight)
+        val start = snapshot.sourcePointForLcd(startX, startY) ?: return
+        val end = snapshot.sourcePointForLcd(endX, endY) ?: start
+        val (screenWidth, screenHeight) = currentScreenSize()
+        val scaleX = screenWidth.toFloat() / sourceWidth
+        val scaleY = screenHeight.toFloat() / sourceHeight
+        val sx = (start.x * scaleX).coerceIn(0.0f, screenWidth - 1.0f)
+        val sy = (start.y * scaleY).coerceIn(0.0f, screenHeight - 1.0f)
+        val ex = (end.x * scaleX).coerceIn(0.0f, screenWidth - 1.0f)
+        val ey = (end.y * scaleY).coerceIn(0.0f, screenHeight - 1.0f)
+        val path = Path().apply {
+            moveTo(sx, sy)
+            lineTo(ex + 0.1f, ey + 0.1f)
+        }
+        val stroke = GestureDescription.StrokeDescription(
+            path,
+            0L,
+            durationMs.coerceIn(40L, 2000L)
+        )
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        if (!MirrorAccessibilityService.dispatch(gesture)) {
+            status = "远程${type}失败：请在手机开启无障碍权限"
+            return
+        }
+        status = "手机$type (${sx.roundToInt()}, ${sy.roundToInt()})"
+    }
+
     private fun startForegroundMirroring() {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Screen mirror", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(
+                    CHANNEL,
+                    "Screen mirror",
+                    NotificationManager.IMPORTANCE_LOW
+                )
             )
         }
 
@@ -593,18 +923,24 @@ class MirrorService : Service() {
     }
 
     override fun onDestroy() {
+        val wasRunning = running
         running = false
-        status = "已停止"
+        if (wasRunning) {
+            status = "已停止"
+        }
         retryHandler.removeCallbacks(connectRetry)
         try {
+            displayManager?.unregisterDisplayListener(displayListener)
             virtualDisplay?.release()
             imageReader?.close()
-            projection.unregisterCallback(projectionCallback)
-            projection.stop()
+            projectionCallback?.let { projection?.unregisterCallback(it) }
+            projection?.stop()
         } catch (_: Exception) {
         }
         udpSocket?.close()
         udpSocket = null
+        controlSocket?.close()
+        controlSocket = null
         udpAddress = null
         resolvedHost = null
         captureThread?.quitSafely()
@@ -615,6 +951,7 @@ class MirrorService : Service() {
         wifiLock?.let { if (it.isHeld) it.release() }
         wifiLock = null
         sender.shutdownNow()
+        controlExecutor.shutdownNow()
         super.onDestroy()
     }
 }
