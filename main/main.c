@@ -29,6 +29,9 @@
 #define MIRROR_COLOR_GREEN 0x5EE9
 #define MIRROR_COLOR_ICE 0x76FD
 #define MIRROR_COLOR_AMBER 0xFD20
+#define MAX_TILE_RECORDS_PER_DATAGRAM 8
+#define FRAME_REPAIR_TIMEOUT_US (180LL * 1000)
+#define FRAME_REPAIR_INTERVAL_US (250LL * 1000)
 
 static const char *TAG = "screen_mirror";
 static esp_netif_t *s_ap_netif;
@@ -42,6 +45,17 @@ static uint32_t read_le32(const uint8_t *data)
 {
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
            ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+}
+
+static bool datagram_set_complete(const uint8_t *seen, uint8_t count)
+{
+    for (uint8_t index = 0; index < count; ++index) {
+        uint8_t mask = (uint8_t)(1u << (index & 0x07));
+        if ((seen[index >> 3] & mask) == 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool receive_exact(int socket_fd, uint8_t *buffer, size_t size)
@@ -170,6 +184,12 @@ static void udp_stream_task(void *arg)
     int receive_buffer_size = 65535;
     setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer_size,
                sizeof(receive_buffer_size));
+    struct timeval receive_timeout = {
+        .tv_sec = 0,
+        .tv_usec = 100 * 1000,
+    };
+    setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout,
+               sizeof(receive_timeout));
     struct sockaddr_in address = {
         .sin_family = AF_INET,
         .sin_port = htons(CONFIG_APP_MIRROR_TCP_PORT),
@@ -191,7 +211,12 @@ static void udp_stream_task(void *arg)
     uint32_t last_session_token = 0;
     uint32_t packet_count = 0;
     uint32_t frame_count = 0;
+    uint32_t drawn_record_count = 0;
+    uint32_t draw_group_count = 0;
     uint8_t seen_datagrams[32] = {0};
+    uint8_t last_datagram_count = 0;
+    int64_t frame_started_us = 0;
+    int64_t last_repair_request_us = 0;
 
     for (;;) {
         struct sockaddr_in source;
@@ -199,6 +224,24 @@ static void udp_stream_task(void *arg)
         int received = recvfrom(socket_fd, packet,
                                 mirror_display_chunk_capacity(), 0,
                                 (struct sockaddr *)&source, &source_length);
+        int64_t now_us = esp_timer_get_time();
+        if (received < 0) {
+            if (have_sequence &&
+                !datagram_set_complete(seen_datagrams,
+                                       last_datagram_count) &&
+                now_us - frame_started_us > FRAME_REPAIR_TIMEOUT_US &&
+                (last_repair_request_us == 0 ||
+                 now_us - last_repair_request_us >
+                     FRAME_REPAIR_INTERVAL_US)) {
+                mirror_control_post(MIRROR_CONTROL_REQUEST_KEYFRAME,
+                                    0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+                last_repair_request_us = now_us;
+                ESP_LOGW(TAG,
+                         "repair requested for incomplete frame seq=%" PRIu32,
+                         last_sequence);
+            }
+            continue;
+        }
         if (received < MIRROR_UDP_HEADER_SIZE) {
             continue;
         }
@@ -237,6 +280,7 @@ static void udp_stream_task(void *arg)
             last_session_token = session_token;
             have_sequence = false;
             memset(seen_datagrams, 0, sizeof(seen_datagrams));
+            last_repair_request_us = 0;
             ESP_LOGI(TAG, "new video session token=%08lx",
                      (unsigned long)session_token);
         }
@@ -244,10 +288,27 @@ static void udp_stream_task(void *arg)
             continue;
         }
         if (!have_sequence || sequence != last_sequence) {
+            if (have_sequence &&
+                !datagram_set_complete(seen_datagrams,
+                                       last_datagram_count) &&
+                (last_repair_request_us == 0 ||
+                 now_us - last_repair_request_us >
+                     FRAME_REPAIR_INTERVAL_US)) {
+                mirror_control_post(MIRROR_CONTROL_REQUEST_KEYFRAME,
+                                    0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+                last_repair_request_us = now_us;
+                ESP_LOGW(TAG,
+                         "repair requested at new frame old_seq=%" PRIu32,
+                         last_sequence);
+            }
             last_sequence = sequence;
             have_sequence = true;
+            last_datagram_count = datagram_count;
+            frame_started_us = now_us;
             memset(seen_datagrams, 0, sizeof(seen_datagrams));
             ++frame_count;
+        } else if (datagram_count != last_datagram_count) {
+            continue;
         }
         uint8_t seen_mask = (uint8_t)(1u << (datagram_index & 0x07));
         uint8_t *seen_byte =
@@ -258,6 +319,10 @@ static void udp_stream_task(void *arg)
         }
         *seen_byte |= seen_mask;
 
+        if (record_count > MAX_TILE_RECORDS_PER_DATAGRAM) {
+            continue;
+        }
+        mirror_display_tile_t records[MAX_TILE_RECORDS_PER_DATAGRAM];
         size_t offset = MIRROR_UDP_HEADER_SIZE;
         bool records_ok = true;
         for (uint16_t record = 0; record < record_count; ++record) {
@@ -276,17 +341,45 @@ static void udp_stream_task(void *arg)
             }
             const uint8_t *tile_data =
                 packet + offset + MIRROR_TILE_RECORD_HEADER_SIZE;
+            records[record] = (mirror_display_tile_t){
+                .x = x,
+                .y = y,
+                .width = width,
+                .height = height,
+                .data = tile_data,
+            };
+            offset += tile_record_size;
+        }
+        if (!records_ok) {
+            continue;
+        }
+
+        for (uint16_t first = 0; first < record_count;) {
+            uint16_t end = (uint16_t)(first + 1);
+            int expected_x = records[first].x + records[first].width;
+            while (end < record_count &&
+                   records[end].y == records[first].y &&
+                   records[end].height == records[first].height &&
+                   records[end].x == expected_x) {
+                expected_x += records[end].width;
+                ++end;
+            }
+            size_t group_count = (size_t)end - first;
             esp_err_t err =
                 pixel_format == MIRROR_PIXEL_FORMAT_RGB332
-                ? mirror_display_draw_tile_rgb332(
-                      x, y, width, height, tile_data, data_size)
-                : mirror_display_draw_tile(
-                      x, y, width, height, tile_data, data_size);
+                ? mirror_display_draw_tile_group_rgb332(
+                      &records[first], group_count)
+                : mirror_display_draw_tile_group_rgb565(
+                      &records[first], group_count);
             if (err != ESP_OK) {
+                ESP_LOGW(TAG, "draw group failed: %s",
+                         esp_err_to_name(err));
                 records_ok = false;
                 break;
             }
-            offset += tile_record_size;
+            drawn_record_count += group_count;
+            ++draw_group_count;
+            first = end;
         }
         if (!records_ok) {
             continue;
@@ -296,8 +389,11 @@ static void udp_stream_task(void *arg)
         }
         ++packet_count;
         if (packet_count % 500 == 0) {
-            ESP_LOGI(TAG, "UDP packets=%" PRIu32 " frames=%" PRIu32,
-                     packet_count, frame_count);
+            ESP_LOGI(TAG,
+                     "UDP packets=%" PRIu32 " frames=%" PRIu32
+                     " records=%" PRIu32 " draw_groups=%" PRIu32,
+                     packet_count, frame_count, drawn_record_count,
+                     draw_group_count);
         }
     }
 }

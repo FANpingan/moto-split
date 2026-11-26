@@ -36,6 +36,7 @@ static const char *TAG = "mirror_display";
 
 static spi_device_handle_t s_lcd;
 static uint8_t *s_band_buffer;
+static uint16_t s_rgb332_lut[256];
 
 static const uint8_t FONT_8X8[43][8] = {
     {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, /* SPACE */
@@ -320,6 +321,15 @@ static esp_err_t gc9a01_init_sequence(void)
 
 esp_err_t mirror_display_init(void)
 {
+    for (int value = 0; value < 256; ++value) {
+        uint16_t red = (uint16_t)((value >> 5) & 0x07);
+        uint16_t green = (uint16_t)((value >> 2) & 0x07);
+        uint16_t blue = (uint16_t)(value & 0x03);
+        s_rgb332_lut[value] =
+            (uint16_t)(((red * 31 / 7) << 11) |
+                       ((green * 63 / 7) << 5) | (blue * 31 / 3));
+    }
+
     gpio_config_t backlight_config = {
         .pin_bit_mask = 1ULL << LCD_BACKLIGHT_GPIO,
         .mode = GPIO_MODE_OUTPUT,
@@ -456,15 +466,80 @@ esp_err_t mirror_display_draw_tile_rgb332(int x, int y, int width, int height,
                         ESP_ERR_INVALID_ARG, TAG, "invalid RGB332 tile");
 
     for (size_t index = 0; index < pixel_count; ++index) {
-        uint8_t value = data[index];
-        uint16_t red = (value >> 5) & 0x07;
-        uint16_t green = (value >> 2) & 0x07;
-        uint16_t blue = value & 0x03;
-        uint16_t color = (uint16_t)(((red * 31 / 7) << 11) |
-                                    ((green * 63 / 7) << 5) |
-                                    (blue * 31 / 3));
-        put_color(s_band_buffer, index, color);
+        put_color(s_band_buffer, index, s_rgb332_lut[data[index]]);
     }
     return mirror_display_draw_tile(x, y, width, height, s_band_buffer,
                                     pixel_count * 2);
+}
+
+static esp_err_t draw_tile_group(const mirror_display_tile_t *tiles,
+                                 size_t count, bool rgb332)
+{
+    ESP_RETURN_ON_FALSE(tiles != NULL && count > 0 && count <= 16 &&
+                            s_lcd != NULL && s_band_buffer != NULL,
+                        ESP_ERR_INVALID_ARG, TAG, "invalid tile group");
+
+    int start_x = tiles[0].x;
+    int y = tiles[0].y;
+    int height = tiles[0].height;
+    int total_width = 0;
+    int expected_x = start_x;
+    for (size_t index = 0; index < count; ++index) {
+        const mirror_display_tile_t *tile = &tiles[index];
+        ESP_RETURN_ON_FALSE(
+            tile->data != NULL && tile->x == expected_x && tile->y == y &&
+                tile->width > 0 && tile->height == height && height > 0 &&
+                tile->x + tile->width <= MIRROR_WIDTH &&
+                y + height <= MIRROR_HEIGHT,
+            ESP_ERR_INVALID_ARG, TAG, "non-contiguous tile group");
+        expected_x += tile->width;
+        total_width += tile->width;
+    }
+    ESP_RETURN_ON_FALSE(
+        total_width > 0 &&
+            (size_t)total_width * (size_t)height * sizeof(uint16_t) <=
+                LCD_MAX_BAND_BYTES,
+        ESP_ERR_INVALID_SIZE, TAG, "tile group exceeds band buffer");
+
+    int destination_x = 0;
+    for (size_t index = 0; index < count; ++index) {
+        const mirror_display_tile_t *tile = &tiles[index];
+        if (rgb332) {
+            for (int row = 0; row < height; ++row) {
+                const uint8_t *source =
+                    tile->data + (size_t)row * tile->width;
+                for (int column = 0; column < tile->width; ++column) {
+                    size_t destination =
+                        (size_t)row * total_width + destination_x + column;
+                    put_color(s_band_buffer, destination,
+                              s_rgb332_lut[source[column]]);
+                }
+            }
+        } else {
+            for (int row = 0; row < height; ++row) {
+                const uint8_t *source =
+                    tile->data + (size_t)row * tile->width * 2;
+                uint8_t *destination =
+                    s_band_buffer +
+                    ((size_t)row * total_width + destination_x) * 2;
+                memcpy(destination, source, (size_t)tile->width * 2);
+            }
+        }
+        destination_x += tile->width;
+    }
+    return mirror_display_draw_tile(
+        start_x, y, total_width, height, s_band_buffer,
+        (size_t)total_width * height * sizeof(uint16_t));
+}
+
+esp_err_t mirror_display_draw_tile_group_rgb332(
+    const mirror_display_tile_t *tiles, size_t count)
+{
+    return draw_tile_group(tiles, count, true);
+}
+
+esp_err_t mirror_display_draw_tile_group_rgb565(
+    const mirror_display_tile_t *tiles, size_t count)
+{
+    return draw_tile_group(tiles, count, false);
 }

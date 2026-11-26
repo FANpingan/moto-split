@@ -45,6 +45,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -64,13 +65,15 @@ class MirrorService : Service() {
         private const val UDP_PROTOCOL_VERSION = 4
         private const val UDP_HEADER_SIZE = 32
         private const val UDP_MAX_PAYLOAD = 1280
-        private const val DATAGRAM_PAUSE_MS = 2L
+        private const val DATAGRAM_PAUSE_NANOS = 1_250_000L
+        private const val REPAIR_DATAGRAM_PAUSE_NANOS = 1_500_000L
         private const val KEYFRAME_INTERVAL_FRAMES = 60
         private const val PIXEL_FORMAT_RGB565 = 1
         private const val PIXEL_FORMAT_RGB332 = 2
         private const val CAPTURE_WIDTH = 480
-        private const val MIN_FRAME_INTERVAL_MS = 50L
+        private const val MIN_FRAME_INTERVAL_MS = 33L
         private const val IDLE_KEYFRAME_INTERVAL_MS = 1500L
+        private const val LARGE_FRAME_RECORD_THRESHOLD = TILE_COUNT * 2 / 3
         private const val VERTICAL_OFFSET_PX = 5
 
         private const val CONTROL_PROTOCOL_VERSION = 1
@@ -82,6 +85,10 @@ class MirrorService : Service() {
         private const val CONTROL_SWIPE = 5
         private const val CONTROL_LONG_PRESS = 6
         private const val CONTROL_MODE_SWITCH = 7
+        private const val CONTROL_REQUEST_KEYFRAME = 8
+        private val UDP_MAGIC =
+            byteArrayOf('M'.code.toByte(), 'I'.code.toByte(),
+                'R'.code.toByte(), 'U'.code.toByte())
 
         @Volatile
         var running = false
@@ -96,6 +103,7 @@ class MirrorService : Service() {
     private val heartbeatExecutor: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor()
     private val sending = AtomicBoolean(false)
+    private val repairRequested = AtomicBoolean(false)
     private val retryHandler = Handler(Looper.getMainLooper())
     private val connectRetry = object : Runnable {
         override fun run() {
@@ -119,7 +127,11 @@ class MirrorService : Service() {
     private val currentRgb332 = ByteArray(OUTPUT_SIZE * OUTPUT_SIZE)
     private val previousRgb332 = ByteArray(OUTPUT_SIZE * OUTPUT_SIZE)
     private val packet = ByteArray(4 + TILE_COUNT * TILE_RECORD_BYTES)
+    private val packetBuffer =
+        ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
     private val udpPacket = ByteArray(UDP_HEADER_SIZE + UDP_MAX_PAYLOAD)
+    private val udpBuffer =
+        ByteBuffer.wrap(udpPacket).order(ByteOrder.LITTLE_ENDIAN)
     private val outputBitmap = Bitmap.createBitmap(
         OUTPUT_SIZE,
         OUTPUT_SIZE,
@@ -480,7 +492,13 @@ class MirrorService : Service() {
         val existing = udpSocket
         if (existing == null || existing.isClosed) {
             status = "正在建立 UDP 极速链路"
-            udpSocket = DatagramSocket()
+            udpSocket = DatagramSocket().apply {
+                try {
+                    sendBufferSize = 256 * 1024
+                    trafficClass = 0x10
+                } catch (_: Exception) {
+                }
+            }
             created = true
         }
         if (udpAddress == null || resolvedHost != host) {
@@ -498,16 +516,20 @@ class MirrorService : Service() {
 
     private fun sendFrame() {
         val sendStartedAt = SystemClock.elapsedRealtime()
+        var repairThisFrame = false
         try {
             if (ensureConnected()) forceKeyframe = true
             val now = SystemClock.elapsedRealtime()
+            repairThisFrame = repairRequested.getAndSet(false)
             val viewportChanged = encodedViewportVersion != sentViewportVersion
             val idleKeyframe =
                 lastSuccessfulSendAt == 0L ||
                 now - lastSuccessfulSendAt >= IDLE_KEYFRAME_INTERVAL_MS
             val fullFrame = forceKeyframe || !hasPreviousFrame ||
                 framesSinceKeyframe >= KEYFRAME_INTERVAL_FRAMES ||
-                viewportChanged || idleKeyframe
+                viewportChanged || idleKeyframe || repairThisFrame
+            val duplicateFrame =
+                forceKeyframe || viewportChanged || repairThisFrame
             val pixelFormat =
                 if (fastMode) PIXEL_FORMAT_RGB332 else PIXEL_FORMAT_RGB565
             var recordCount = 0
@@ -603,10 +625,10 @@ class MirrorService : Service() {
                 status = "传屏中，画面无变化"
                 return
             }
+            val largeRedraw = recordCount >= LARGE_FRAME_RECORD_THRESHOLD
+            val reliableFrame = repairThisFrame || largeRedraw
 
-            ByteBuffer.wrap(packet)
-                .order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(0, recordCount)
+            packetBuffer.putInt(0, recordCount)
             val tileRecordBytes =
                 if (fastMode) TILE_SIZE * TILE_SIZE + 4
                 else TILE_SIZE * TILE_SIZE * 2 + 4
@@ -627,12 +649,8 @@ class MirrorService : Service() {
                     if (recordCount == 0) 0
                     else min(recordsPerDatagram, recordCount - firstRecord)
                 val payloadSize = recordsInDatagram * tileRecordBytes
-                ByteBuffer.wrap(udpPacket)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-                    .put(byteArrayOf(
-                        'M'.code.toByte(), 'I'.code.toByte(),
-                        'R'.code.toByte(), 'U'.code.toByte()
-                    ))
+                udpBuffer.clear()
+                udpBuffer.put(UDP_MAGIC)
                     .putShort(UDP_PROTOCOL_VERSION.toShort())
                     .putShort(pixelFormat.toShort())
                     .putInt(sequence)
@@ -655,11 +673,14 @@ class MirrorService : Service() {
                 }
                 datagram.length = UDP_HEADER_SIZE + payloadSize
                 socket.send(datagram)
-                if (fullFrame && recordCount > 0) {
+                if ((duplicateFrame || largeRedraw) && recordCount > 0) {
                     socket.send(datagram)
                 }
                 if (datagramIndex + 1 < datagramCount) {
-                    SystemClock.sleep(DATAGRAM_PAUSE_MS)
+                    LockSupport.parkNanos(
+                        if (reliableFrame) REPAIR_DATAGRAM_PAUSE_NANOS
+                        else DATAGRAM_PAUSE_NANOS
+                    )
                 }
             }
             sequence++
@@ -689,7 +710,23 @@ class MirrorService : Service() {
                         "avgRecords=${totalRecords / sentFrames}"
                 )
             }
+            if (repairThisFrame) {
+                Log.i(
+                    "ESP32MirrorRepair",
+                    "repair keyframe sent seq=${sequence - 1} " +
+                        "records=$recordCount datagrams=$datagramCount"
+                )
+            } else if (largeRedraw) {
+                Log.i(
+                    "ESP32MirrorRepair",
+                    "large redraw protected seq=${sequence - 1} " +
+                        "records=$recordCount datagrams=$datagramCount"
+                )
+            }
         } catch (error: Exception) {
+            if (repairThisFrame) {
+                repairRequested.set(true)
+            }
             udpSocket?.close()
             udpSocket = null
             udpAddress = null
@@ -734,7 +771,8 @@ class MirrorService : Service() {
         heartbeatExecutor.scheduleAtFixedRate({
             if (!running || !hasPreviousFrame || sending.get()) return@scheduleAtFixedRate
             val now = SystemClock.elapsedRealtime()
-            if (now - lastSuccessfulSendAt < IDLE_KEYFRAME_INTERVAL_MS) {
+            if (!forceKeyframe && !repairRequested.get() &&
+                now - lastSuccessfulSendAt < IDLE_KEYFRAME_INTERVAL_MS) {
                 return@scheduleAtFixedRate
             }
             if (!sending.compareAndSet(false, true)) {
@@ -772,11 +810,16 @@ class MirrorService : Service() {
         val viewportVersion = buffer.int
         val token = buffer.int
         if (token != sessionToken) return
-        if (lastControlSequence >= 0 &&
-            controlSequence <= lastControlSequence &&
-            lastControlSequence - controlSequence < 1_000_000
-        ) {
-            return
+        if (lastControlSequence >= 0) {
+            if (controlSequence == lastControlSequence) {
+                return
+            }
+            // Small backwards movement is UDP reordering. A large reset means
+            // the ESP32 restarted and began numbering control messages at zero.
+            if (controlSequence < lastControlSequence &&
+                lastControlSequence - controlSequence < 32) {
+                return
+            }
         }
         lastControlSequence = controlSequence
         val args = FloatArray(5) { buffer.float }
@@ -826,6 +869,18 @@ class MirrorService : Service() {
                 vibrateModeSwitch()
                 status = if (args[0] >= 0.5f) "控制模式：手势直接操作手机"
                 else "视野模式：拖动查看画面"
+            }
+            CONTROL_REQUEST_KEYFRAME -> {
+                repairRequested.set(true)
+                forceKeyframe = true
+                Log.i(
+                    "ESP32MirrorRepair",
+                    "repair request received seq=$controlSequence"
+                )
+                if (sending.compareAndSet(false, true)) {
+                    status = "检测到缺块，正在修复画面"
+                    sender.execute { sendFrame() }
+                }
             }
         }
     }

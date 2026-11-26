@@ -11,6 +11,7 @@ typedef enum {
     MIRROR_CONTROL_SWIPE = 5,
     MIRROR_CONTROL_LONG_PRESS = 6,
     MIRROR_CONTROL_MODE_SWITCH = 7,
+    MIRROR_CONTROL_REQUEST_KEYFRAME = 8,
 } mirror_control_type_t;
 
 void mirror_control_init(void);
