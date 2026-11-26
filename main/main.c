@@ -29,12 +29,14 @@
 #define MIRROR_COLOR_GREEN 0x5EE9
 #define MIRROR_COLOR_ICE 0x76FD
 #define MIRROR_COLOR_AMBER 0xFD20
-#define MAX_TILE_RECORDS_PER_DATAGRAM 8
 #define FRAME_REPAIR_TIMEOUT_US (180LL * 1000)
 #define FRAME_REPAIR_INTERVAL_US (250LL * 1000)
 
 static const char *TAG = "screen_mirror";
 static esp_netif_t *s_ap_netif;
+static uint8_t
+    s_decoded_tiles[MIRROR_UDP_MAX_RECORDS_PER_DATAGRAM]
+                   [MIRROR_TILE_SIZE * MIRROR_TILE_SIZE];
 
 static uint16_t read_le16(const uint8_t *data)
 {
@@ -45,6 +47,75 @@ static uint32_t read_le32(const uint8_t *data)
 {
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
            ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+}
+
+static size_t udp_tile_data_size(uint8_t encoding, size_t pixel_count)
+{
+    switch (encoding) {
+    case MIRROR_UDP_TILE_ENCODING_RAW:
+        return pixel_count;
+    case MIRROR_UDP_TILE_ENCODING_SOLID:
+        return 1;
+    case MIRROR_UDP_TILE_ENCODING_PALETTE_2:
+    case MIRROR_UDP_TILE_ENCODING_PALETTE_4:
+    case MIRROR_UDP_TILE_ENCODING_PALETTE_8:
+    case MIRROR_UDP_TILE_ENCODING_PALETTE_16: {
+        size_t bits_per_pixel = encoding - 1;
+        size_t palette_size = (size_t)1 << bits_per_pixel;
+        return palette_size + (pixel_count * bits_per_pixel + 7) / 8;
+    }
+    default:
+        return 0;
+    }
+}
+
+static bool decode_rgb332_tile(uint8_t encoding, const uint8_t *data,
+                               size_t data_size, size_t pixel_count,
+                               uint8_t *output)
+{
+    if (udp_tile_data_size(encoding, pixel_count) != data_size) {
+        return false;
+    }
+    if (encoding == MIRROR_UDP_TILE_ENCODING_RAW) {
+        memcpy(output, data, pixel_count);
+        return true;
+    }
+    if (encoding == MIRROR_UDP_TILE_ENCODING_SOLID) {
+        memset(output, data[0], pixel_count);
+        return true;
+    }
+    if (encoding < MIRROR_UDP_TILE_ENCODING_PALETTE_2 ||
+        encoding > MIRROR_UDP_TILE_ENCODING_PALETTE_16) {
+        return false;
+    }
+
+    size_t bits_per_pixel = encoding - 1;
+    size_t palette_size = (size_t)1 << bits_per_pixel;
+    const uint8_t *packed = data + palette_size;
+    size_t packed_size = data_size - palette_size;
+    size_t bit_index = 0;
+    uint16_t mask = (uint16_t)((1u << bits_per_pixel) - 1u);
+    for (size_t pixel = 0; pixel < pixel_count; ++pixel) {
+        size_t byte_index = bit_index >> 3;
+        unsigned bit_offset = (unsigned)(bit_index & 7);
+        if (byte_index >= packed_size) {
+            return false;
+        }
+        uint16_t word = packed[byte_index];
+        if (bit_offset + bits_per_pixel > 8) {
+            if (byte_index + 1 >= packed_size) {
+                return false;
+            }
+            word |= (uint16_t)packed[byte_index + 1] << 8;
+        }
+        size_t palette_index = (word >> bit_offset) & mask;
+        if (palette_index >= palette_size) {
+            return false;
+        }
+        output[pixel] = data[palette_index];
+        bit_index += bits_per_pixel;
+    }
+    return true;
 }
 
 static bool datagram_set_complete(const uint8_t *seen, uint8_t count)
@@ -213,6 +284,8 @@ static void udp_stream_task(void *arg)
     uint32_t frame_count = 0;
     uint32_t drawn_record_count = 0;
     uint32_t draw_group_count = 0;
+    uint64_t udp_payload_bytes = 0;
+    uint64_t raw_equivalent_bytes = 0;
     uint8_t seen_datagrams[32] = {0};
     uint8_t last_datagram_count = 0;
     int64_t frame_started_us = 0;
@@ -245,12 +318,16 @@ static void udp_stream_task(void *arg)
         if (received < MIRROR_UDP_HEADER_SIZE) {
             continue;
         }
+        uint16_t protocol_version = read_le16(packet + 4);
         if (packet[0] != 'M' || packet[1] != 'I' ||
             packet[2] != 'R' || packet[3] != 'U' ||
-            read_le16(packet + 4) != MIRROR_UDP_PROTOCOL_VERSION) {
+            (protocol_version != MIRROR_UDP_PROTOCOL_VERSION &&
+             protocol_version != MIRROR_UDP_PROTOCOL_VERSION_LEGACY)) {
             continue;
         }
 
+        bool legacy_protocol =
+            protocol_version == MIRROR_UDP_PROTOCOL_VERSION_LEGACY;
         uint16_t pixel_format = read_le16(packet + 6);
         size_t tile_pixel_bytes =
             pixel_format == MIRROR_PIXEL_FORMAT_RGB332 ? 1 :
@@ -263,14 +340,17 @@ static void udp_stream_task(void *arg)
         uint32_t viewport_version = read_le32(packet + 20);
         uint32_t session_token = read_le32(packet + 24);
         uint16_t control_port = read_le16(packet + 28);
-        size_t tile_record_size =
+        size_t legacy_record_size =
             MIRROR_TILE_RECORD_HEADER_SIZE +
             (size_t)MIRROR_TILE_SIZE * MIRROR_TILE_SIZE * tile_pixel_bytes;
         if (tile_pixel_bytes == 0 ||
             datagram_count == 0 || datagram_index >= datagram_count ||
-            payload_size != (uint32_t)record_count * tile_record_size ||
+            record_count > MIRROR_UDP_MAX_RECORDS_PER_DATAGRAM ||
             control_port == 0 || session_token == 0 ||
-            received != MIRROR_UDP_HEADER_SIZE + (int)payload_size) {
+            received != MIRROR_UDP_HEADER_SIZE + (int)payload_size ||
+            (legacy_protocol &&
+             payload_size !=
+                 (uint32_t)record_count * legacy_record_size)) {
             continue;
         }
         mirror_control_set_peer(source.sin_addr.s_addr, control_port,
@@ -319,28 +399,62 @@ static void udp_stream_task(void *arg)
         }
         *seen_byte |= seen_mask;
 
-        if (record_count > MAX_TILE_RECORDS_PER_DATAGRAM) {
-            continue;
-        }
-        mirror_display_tile_t records[MAX_TILE_RECORDS_PER_DATAGRAM];
+        mirror_display_tile_t
+            records[MIRROR_UDP_MAX_RECORDS_PER_DATAGRAM];
         size_t offset = MIRROR_UDP_HEADER_SIZE;
+        size_t payload_end = MIRROR_UDP_HEADER_SIZE + payload_size;
         bool records_ok = true;
         for (uint16_t record = 0; record < record_count; ++record) {
+            size_t record_header_size =
+                legacy_protocol ? MIRROR_TILE_RECORD_HEADER_SIZE
+                                : MIRROR_UDP_TILE_HEADER_SIZE;
+            if (offset + record_header_size > payload_end) {
+                records_ok = false;
+                break;
+            }
             int x = packet[offset];
             int y = packet[offset + 1];
             int width = packet[offset + 2];
             int height = packet[offset + 3];
-            size_t data_size =
-                (size_t)width * height * tile_pixel_bytes;
+            uint8_t encoding =
+                legacy_protocol ? MIRROR_UDP_TILE_ENCODING_RAW
+                                : packet[offset + 4];
             if (width <= 0 || height <= 0 ||
-                data_size + MIRROR_TILE_RECORD_HEADER_SIZE >
-                    tile_record_size ||
+                width > MIRROR_TILE_SIZE || height > MIRROR_TILE_SIZE ||
                 x + width > MIRROR_WIDTH || y + height > MIRROR_HEIGHT) {
                 records_ok = false;
                 break;
             }
-            const uint8_t *tile_data =
-                packet + offset + MIRROR_TILE_RECORD_HEADER_SIZE;
+            size_t pixel_count = (size_t)width * height;
+            size_t data_size = 0;
+            const uint8_t *encoded =
+                packet + offset + record_header_size;
+            if (pixel_format == MIRROR_PIXEL_FORMAT_RGB332) {
+                data_size =
+                    legacy_protocol
+                    ? pixel_count
+                    : udp_tile_data_size(encoding, pixel_count);
+            } else if (encoding == MIRROR_UDP_TILE_ENCODING_RAW) {
+                data_size = pixel_count * sizeof(uint16_t);
+            }
+            if (data_size == 0 ||
+                offset + record_header_size + data_size > payload_end) {
+                records_ok = false;
+                break;
+            }
+
+            const uint8_t *tile_data = encoded;
+            if (pixel_format == MIRROR_PIXEL_FORMAT_RGB332 &&
+                !legacy_protocol &&
+                encoding != MIRROR_UDP_TILE_ENCODING_RAW) {
+                if (!decode_rgb332_tile(encoding, encoded, data_size,
+                                        pixel_count,
+                                        s_decoded_tiles[record])) {
+                    records_ok = false;
+                    break;
+                }
+                tile_data = s_decoded_tiles[record];
+            }
             records[record] = (mirror_display_tile_t){
                 .x = x,
                 .y = y,
@@ -348,9 +462,9 @@ static void udp_stream_task(void *arg)
                 .height = height,
                 .data = tile_data,
             };
-            offset += tile_record_size;
+            offset += record_header_size + data_size;
         }
-        if (!records_ok) {
+        if (!records_ok || offset != payload_end) {
             continue;
         }
 
@@ -384,6 +498,10 @@ static void udp_stream_task(void *arg)
         if (!records_ok) {
             continue;
         }
+        udp_payload_bytes += payload_size;
+        raw_equivalent_bytes +=
+            (uint64_t)record_count * MIRROR_TILE_SIZE * MIRROR_TILE_SIZE *
+            tile_pixel_bytes;
         if (datagram_index + 1 == datagram_count) {
             mirror_input_render_overlay_if_needed();
         }
@@ -391,9 +509,12 @@ static void udp_stream_task(void *arg)
         if (packet_count % 500 == 0) {
             ESP_LOGI(TAG,
                      "UDP packets=%" PRIu32 " frames=%" PRIu32
-                     " records=%" PRIu32 " draw_groups=%" PRIu32,
+                     " records=%" PRIu32 " draw_groups=%" PRIu32
+                     " wire=%llu raw=%llu",
                      packet_count, frame_count, drawn_record_count,
-                     draw_group_count);
+                     draw_group_count,
+                     (unsigned long long)udp_payload_bytes,
+                     (unsigned long long)raw_equivalent_bytes);
         }
     }
 }
@@ -599,6 +720,6 @@ void app_main(void)
         xTaskCreate(udp_stream_task, "mirror_udp", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_LOGI(TAG,
-             "mirror ready: join %s and stream UDP v4 to port %d",
+             "mirror ready: join %s and stream UDP v5 to port %d",
              CONFIG_APP_MIRROR_AP_SSID, CONFIG_APP_MIRROR_TCP_PORT);
 }

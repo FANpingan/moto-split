@@ -41,13 +41,13 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
+import java.util.Arrays
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MirrorService : Service() {
@@ -61,10 +61,11 @@ class MirrorService : Service() {
         private const val TILE_GRID = OUTPUT_SIZE / TILE_SIZE
         private const val TILE_COUNT = TILE_GRID * TILE_GRID
         private const val TILE_DATA_BYTES = TILE_SIZE * TILE_SIZE * 2
-        private const val TILE_RECORD_BYTES = 4 + TILE_DATA_BYTES
-        private const val UDP_PROTOCOL_VERSION = 4
+        private const val TILE_RECORD_HEADER_BYTES = 5
+        private const val UDP_PROTOCOL_VERSION = 5
         private const val UDP_HEADER_SIZE = 32
         private const val UDP_MAX_PAYLOAD = 1280
+        private const val MAX_RECORDS_PER_DATAGRAM = 16
         private const val DATAGRAM_PAUSE_NANOS = 1_250_000L
         private const val REPAIR_DATAGRAM_PAUSE_NANOS = 1_500_000L
         private const val KEYFRAME_INTERVAL_FRAMES = 60
@@ -75,6 +76,12 @@ class MirrorService : Service() {
         private const val IDLE_KEYFRAME_INTERVAL_MS = 1500L
         private const val LARGE_FRAME_RECORD_THRESHOLD = TILE_COUNT * 2 / 3
         private const val VERTICAL_OFFSET_PX = 5
+        private const val ENCODING_RAW = 0
+        private const val ENCODING_SOLID = 1
+        private const val ENCODING_PALETTE_2 = 2
+        private const val ENCODING_PALETTE_4 = 3
+        private const val ENCODING_PALETTE_8 = 4
+        private const val ENCODING_PALETTE_16 = 5
 
         private const val CONTROL_PROTOCOL_VERSION = 1
         private const val CONTROL_PACKET_SIZE = 40
@@ -112,7 +119,7 @@ class MirrorService : Service() {
                 if (!running) return@execute
                 try {
                     if (ensureConnected()) forceKeyframe = true
-                    status = "已连接 ESP32，等待第一帧"
+                    status = "视频目标已设为 ESP32，等待手机采集首帧"
                 } catch (error: Exception) {
                     status = "连接失败：${error.message ?: error.javaClass.simpleName}"
                     retryHandler.postDelayed(this, 1000)
@@ -126,12 +133,18 @@ class MirrorService : Service() {
     private val previousRgb565 = ShortArray(OUTPUT_SIZE * OUTPUT_SIZE)
     private val currentRgb332 = ByteArray(OUTPUT_SIZE * OUTPUT_SIZE)
     private val previousRgb332 = ByteArray(OUTPUT_SIZE * OUTPUT_SIZE)
-    private val packet = ByteArray(4 + TILE_COUNT * TILE_RECORD_BYTES)
-    private val packetBuffer =
-        ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
+    private val packet = ByteArray(
+        4 + TILE_COUNT * (TILE_RECORD_HEADER_BYTES + TILE_DATA_BYTES)
+    )
     private val udpPacket = ByteArray(UDP_HEADER_SIZE + UDP_MAX_PAYLOAD)
     private val udpBuffer =
         ByteBuffer.wrap(udpPacket).order(ByteOrder.LITTLE_ENDIAN)
+    private val recordOffsets = IntArray(TILE_COUNT)
+    private val recordLengths = IntArray(TILE_COUNT)
+    private val datagramBoundaries = IntArray(TILE_COUNT + 1)
+    private val paletteColors = IntArray(16)
+    private val paletteSeenAt = IntArray(256)
+    private val paletteLookup = IntArray(256)
     private val outputBitmap = Bitmap.createBitmap(
         OUTPUT_SIZE,
         OUTPUT_SIZE,
@@ -154,6 +167,7 @@ class MirrorService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var captureRestartScheduled = false
+    private var captureFormatLogged = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -180,6 +194,15 @@ class MirrorService : Service() {
     private var totalProcessMs = 0L
     private var totalSendMs = 0L
     private var totalRecords = 0L
+    private var totalSourceBytes = 0L
+    private var totalWireBytes = 0L
+    private var totalRawTiles = 0L
+    private var totalSolidTiles = 0L
+    private var totalPaletteTiles = 0L
+    private var paletteGeneration = 0
+    private var frameRawTiles = 0
+    private var frameSolidTiles = 0
+    private var framePaletteTiles = 0
     private var framesSinceKeyframe = 0
     @Volatile
     private var encodedViewportVersion = 1
@@ -403,9 +426,33 @@ class MirrorService : Service() {
                 sending.set(false)
                 return
             }
+            val paddedWidth = rowStride / 4
+            val requiredCapacity =
+                paddedWidth.toLong() * height * pixelStride
+            val bufferCapacity = plane.buffer.capacity().toLong()
+            if (!captureFormatLogged) {
+                captureFormatLogged = true
+                Log.i(
+                    "ESP32MirrorCapture",
+                    "image=${width}x$height rowStride=$rowStride " +
+                        "pixelStride=$pixelStride bufferCapacity=$bufferCapacity " +
+                        "requiredCapacity=$requiredCapacity"
+                )
+            }
+            if (bufferCapacity < requiredCapacity) {
+                status =
+                    "屏幕缓冲区格式不兼容：需要 $requiredCapacity，实际 $bufferCapacity"
+                Log.e(
+                    "ESP32MirrorCapture",
+                    "buffer too small for padded bitmap: " +
+                        "rowStride=$rowStride height=$height " +
+                        "capacity=$bufferCapacity required=$requiredCapacity"
+                )
+                sending.set(false)
+                return
+            }
             captureImageWidth = width
             captureImageHeight = height
-            val paddedWidth = rowStride / 4
             val padded = captureBitmap
                 ?.takeIf { it.width == paddedWidth && it.height == height }
                 ?: Bitmap.createBitmap(
@@ -487,6 +534,117 @@ class MirrorService : Service() {
         }
     }
 
+    private fun appendRgb332Tile(x: Int, y: Int, start: Int): Int {
+        packet[start] = x.toByte()
+        packet[start + 1] = y.toByte()
+        packet[start + 2] = TILE_SIZE.toByte()
+        packet[start + 3] = TILE_SIZE.toByte()
+
+        paletteGeneration++
+        if (paletteGeneration == 0) {
+            paletteSeenAt.fill(0)
+            paletteGeneration = 1
+        }
+        val generation = paletteGeneration
+        val dataStart = start + TILE_RECORD_HEADER_BYTES
+        var cursor = dataStart
+        var distinctColors = 0
+
+        for (row in 0 until TILE_SIZE) {
+            val source = (y + row) * OUTPUT_SIZE + x
+            for (column in 0 until TILE_SIZE) {
+                val color = currentRgb332[source + column].toInt() and 0xFF
+                if (paletteSeenAt[color] != generation) {
+                    paletteSeenAt[color] = generation
+                    if (distinctColors < paletteColors.size) {
+                        paletteColors[distinctColors] = color
+                    }
+                    distinctColors++
+                }
+                packet[cursor++] = color.toByte()
+            }
+        }
+
+        if (distinctColors == 1) {
+            packet[start + 4] = ENCODING_SOLID.toByte()
+            packet[dataStart] = paletteColors[0].toByte()
+            frameSolidTiles++
+            return dataStart + 1
+        }
+        if (distinctColors <= 16) {
+            val bitsPerPixel = when {
+                distinctColors <= 2 -> 1
+                distinctColors <= 8 -> 3
+                else -> 4
+            }
+            val encoding = when (bitsPerPixel) {
+                1 -> ENCODING_PALETTE_2
+                2 -> ENCODING_PALETTE_4
+                3 -> ENCODING_PALETTE_8
+                else -> ENCODING_PALETTE_16
+            }
+            val paletteSize = 1 shl bitsPerPixel
+            packet[start + 4] = encoding.toByte()
+            for (index in 0 until paletteSize) {
+                packet[dataStart + index] =
+                    if (index < distinctColors) paletteColors[index].toByte()
+                    else 0
+            }
+            for (index in 0 until distinctColors) {
+                paletteLookup[paletteColors[index]] = index
+            }
+
+            val packedStart = dataStart + paletteSize
+            val packedBytes =
+                (TILE_SIZE * TILE_SIZE * bitsPerPixel + 7) / 8
+            Arrays.fill(packet, packedStart, packedStart + packedBytes, 0)
+            var bitIndex = 0
+            for (row in 0 until TILE_SIZE) {
+                val source = (y + row) * OUTPUT_SIZE + x
+                for (column in 0 until TILE_SIZE) {
+                    val color =
+                        currentRgb332[source + column].toInt() and 0xFF
+                    val paletteIndex = paletteLookup[color]
+                    val byteIndex = packedStart + bitIndex / 8
+                    val bitOffset = bitIndex and 7
+                    packet[byteIndex] =
+                        (packet[byteIndex].toInt() or
+                            (paletteIndex shl bitOffset)).toByte()
+                    if (bitOffset + bitsPerPixel > 8) {
+                        packet[byteIndex + 1] =
+                            (paletteIndex ushr (8 - bitOffset)).toByte()
+                    }
+                    bitIndex += bitsPerPixel
+                }
+            }
+            framePaletteTiles++
+            return packedStart + packedBytes
+        }
+
+        packet[start + 4] = ENCODING_RAW.toByte()
+        frameRawTiles++
+        return dataStart + TILE_SIZE * TILE_SIZE
+    }
+
+    private fun appendRgb565Tile(x: Int, y: Int, start: Int): Int {
+        packet[start] = x.toByte()
+        packet[start + 1] = y.toByte()
+        packet[start + 2] = TILE_SIZE.toByte()
+        packet[start + 3] = TILE_SIZE.toByte()
+        packet[start + 4] = ENCODING_RAW.toByte()
+        var cursor = start + TILE_RECORD_HEADER_BYTES
+        for (row in 0 until TILE_SIZE) {
+            val source = (y + row) * OUTPUT_SIZE + x
+            for (column in 0 until TILE_SIZE) {
+                val value = currentRgb565[source + column].toInt()
+                packet[cursor++] = (value ushr 8).toByte()
+                packet[cursor++] = value.toByte()
+            }
+        }
+        frameRawTiles++
+        return cursor
+    }
+
     private fun ensureConnected(): Boolean {
         var created = false
         val existing = udpSocket
@@ -528,12 +686,13 @@ class MirrorService : Service() {
             val fullFrame = forceKeyframe || !hasPreviousFrame ||
                 framesSinceKeyframe >= KEYFRAME_INTERVAL_FRAMES ||
                 viewportChanged || idleKeyframe || repairThisFrame
-            val duplicateFrame =
-                forceKeyframe || viewportChanged || repairThisFrame
             val pixelFormat =
                 if (fastMode) PIXEL_FORMAT_RGB332 else PIXEL_FORMAT_RGB565
             var recordCount = 0
             var packetOffset = 4
+            frameRawTiles = 0
+            frameSolidTiles = 0
+            framePaletteTiles = 0
 
             if (!viewportChanged) {
                 for (tileY in 0 until TILE_GRID) {
@@ -560,63 +719,35 @@ class MirrorService : Service() {
                             }
                         }
                         if (!changed) continue
-                        packet[packetOffset++] = x.toByte()
-                        packet[packetOffset++] = y.toByte()
-                        packet[packetOffset++] = TILE_SIZE.toByte()
-                        packet[packetOffset++] = TILE_SIZE.toByte()
-                        if (fastMode) {
-                            for (row in 0 until TILE_SIZE) {
-                                val source = (y + row) * OUTPUT_SIZE + x
-                                for (column in 0 until TILE_SIZE) {
-                                    packet[packetOffset++] =
-                                        currentRgb332[source + column]
-                                }
+                        val recordStart = packetOffset
+                        packetOffset =
+                            if (fastMode) {
+                                appendRgb332Tile(x, y, recordStart)
+                            } else {
+                                appendRgb565Tile(x, y, recordStart)
                             }
-                        } else {
-                            for (row in 0 until TILE_SIZE) {
-                                val source = (y + row) * OUTPUT_SIZE + x
-                                for (column in 0 until TILE_SIZE) {
-                                    val value =
-                                        currentRgb565[source + column].toInt()
-                                    packet[packetOffset++] =
-                                        (value ushr 8).toByte()
-                                    packet[packetOffset++] = value.toByte()
-                                }
-                            }
-                        }
+                        recordOffsets[recordCount] = recordStart
+                        recordLengths[recordCount] =
+                            packetOffset - recordStart
                         recordCount++
                     }
                 }
             } else {
-                recordCount = TILE_COUNT
                 for (tileY in 0 until TILE_GRID) {
                     for (tileX in 0 until TILE_GRID) {
                         val x = tileX * TILE_SIZE
                         val y = tileY * TILE_SIZE
-                        packet[packetOffset++] = x.toByte()
-                        packet[packetOffset++] = y.toByte()
-                        packet[packetOffset++] = TILE_SIZE.toByte()
-                        packet[packetOffset++] = TILE_SIZE.toByte()
-                        if (fastMode) {
-                            for (row in 0 until TILE_SIZE) {
-                                val source = (y + row) * OUTPUT_SIZE + x
-                                for (column in 0 until TILE_SIZE) {
-                                    packet[packetOffset++] =
-                                        currentRgb332[source + column]
-                                }
+                        val recordStart = packetOffset
+                        packetOffset =
+                            if (fastMode) {
+                                appendRgb332Tile(x, y, recordStart)
+                            } else {
+                                appendRgb565Tile(x, y, recordStart)
                             }
-                        } else {
-                            for (row in 0 until TILE_SIZE) {
-                                val source = (y + row) * OUTPUT_SIZE + x
-                                for (column in 0 until TILE_SIZE) {
-                                    val value =
-                                        currentRgb565[source + column].toInt()
-                                    packet[packetOffset++] =
-                                        (value ushr 8).toByte()
-                                    packet[packetOffset++] = value.toByte()
-                                }
-                            }
-                        }
+                        recordOffsets[recordCount] = recordStart
+                        recordLengths[recordCount] =
+                            packetOffset - recordStart
+                        recordCount++
                     }
                 }
             }
@@ -627,16 +758,35 @@ class MirrorService : Service() {
             }
             val largeRedraw = recordCount >= LARGE_FRAME_RECORD_THRESHOLD
             val reliableFrame = repairThisFrame || largeRedraw
+            val wireBytes = packetOffset - 4
+            val sourceBytes =
+                recordCount * if (fastMode) TILE_SIZE * TILE_SIZE
+                else TILE_SIZE * TILE_SIZE * 2
+            val duplicateDatagrams =
+                forceKeyframe || viewportChanged || repairThisFrame
 
-            packetBuffer.putInt(0, recordCount)
-            val tileRecordBytes =
-                if (fastMode) TILE_SIZE * TILE_SIZE + 4
-                else TILE_SIZE * TILE_SIZE * 2 + 4
-            val recordsPerDatagram =
-                (UDP_MAX_PAYLOAD / tileRecordBytes).coerceAtLeast(1)
-            val datagramCount =
-                if (recordCount == 0) 1
-                else (recordCount + recordsPerDatagram - 1) / recordsPerDatagram
+            var datagramCount = 0
+            var groupStart = 0
+            while (groupStart < recordCount) {
+                datagramBoundaries[datagramCount++] = groupStart
+                var payloadBytes = 0
+                var recordsInDatagram = 0
+                while (groupStart + recordsInDatagram < recordCount &&
+                    recordsInDatagram < MAX_RECORDS_PER_DATAGRAM
+                ) {
+                    val recordLength =
+                        recordLengths[groupStart + recordsInDatagram]
+                    if (recordsInDatagram > 0 &&
+                        payloadBytes + recordLength > UDP_MAX_PAYLOAD
+                    ) {
+                        break
+                    }
+                    payloadBytes += recordLength
+                    recordsInDatagram++
+                }
+                groupStart += recordsInDatagram
+            }
+            datagramBoundaries[datagramCount] = recordCount
             val socket = requireNotNull(udpSocket)
             val address = requireNotNull(udpAddress)
             val ctrlPort = requireNotNull(controlSocket).localPort
@@ -644,11 +794,14 @@ class MirrorService : Service() {
                 DatagramPacket(udpPacket, UDP_HEADER_SIZE, address, port)
 
             for (datagramIndex in 0 until datagramCount) {
-                val firstRecord = datagramIndex * recordsPerDatagram
-                val recordsInDatagram =
-                    if (recordCount == 0) 0
-                    else min(recordsPerDatagram, recordCount - firstRecord)
-                val payloadSize = recordsInDatagram * tileRecordBytes
+                val datagramFirstRecord = datagramBoundaries[datagramIndex]
+                val nextRecord = datagramBoundaries[datagramIndex + 1]
+                val recordsInDatagram = nextRecord - datagramFirstRecord
+                val payloadStart = recordOffsets[datagramFirstRecord]
+                val payloadEnd =
+                    if (nextRecord < recordCount) recordOffsets[nextRecord]
+                    else packetOffset
+                val payloadSize = payloadEnd - payloadStart
                 udpBuffer.clear()
                 udpBuffer.put(UDP_MAGIC)
                     .putShort(UDP_PROTOCOL_VERSION.toShort())
@@ -665,7 +818,7 @@ class MirrorService : Service() {
                 if (payloadSize > 0) {
                     System.arraycopy(
                         packet,
-                        4 + firstRecord * tileRecordBytes,
+                        payloadStart,
                         udpPacket,
                         UDP_HEADER_SIZE,
                         payloadSize
@@ -673,7 +826,7 @@ class MirrorService : Service() {
                 }
                 datagram.length = UDP_HEADER_SIZE + payloadSize
                 socket.send(datagram)
-                if ((duplicateFrame || largeRedraw) && recordCount > 0) {
+                if (duplicateDatagrams) {
                     socket.send(datagram)
                 }
                 if (datagramIndex + 1 < datagramCount) {
@@ -698,32 +851,60 @@ class MirrorService : Service() {
             consecutiveFailures = 0
             sentFrames++
             totalRecords += recordCount
+            totalSourceBytes += sourceBytes
+            totalWireBytes += wireBytes
+            totalRawTiles += frameRawTiles
+            totalSolidTiles += frameSolidTiles
+            totalPaletteTiles += framePaletteTiles
             totalSendMs += SystemClock.elapsedRealtime() - sendStartedAt
             val mode = if (fastMode) "8位" else "16位"
-            status = "UDP v4 传屏，第 $sequence 帧，${recordCount} 块，$mode，视野 v$encodedViewportVersion"
+            val savingPercent =
+                if (sourceBytes > 0) {
+                    max(0, 100 - wireBytes * 100 / sourceBytes)
+                } else {
+                    0
+                }
+            status =
+                "UDP v5 传屏，${recordCount} 块，${wireBytes / 1024} KB，" +
+                    "省 $savingPercent%，$mode"
             if (sentFrames % 20L == 0L) {
+                val averageSource =
+                    if (totalSourceBytes > 0) totalSourceBytes else 1
+                val averageSaving =
+                    max(0, 100 - totalWireBytes * 100 / averageSource)
                 Log.i(
                     "ESP32MirrorStats",
                     "processed=$processedFrames sent=$sentFrames " +
                         "avgProcessMs=${totalProcessMs / processedFrames} " +
                         "avgSendMs=${totalSendMs / sentFrames} " +
-                        "avgRecords=${totalRecords / sentFrames}"
+                        "avgRecords=${totalRecords / sentFrames} " +
+                        "avgWireBytes=${totalWireBytes / sentFrames} " +
+                        "savingPercent=$averageSaving " +
+                        "raw=$totalRawTiles solid=$totalSolidTiles " +
+                        "palette=$totalPaletteTiles"
                 )
             }
             if (repairThisFrame) {
                 Log.i(
                     "ESP32MirrorRepair",
                     "repair keyframe sent seq=${sequence - 1} " +
-                        "records=$recordCount datagrams=$datagramCount"
+                        "records=$recordCount datagrams=$datagramCount " +
+                        "wireBytes=$wireBytes"
                 )
             } else if (largeRedraw) {
                 Log.i(
                     "ESP32MirrorRepair",
-                    "large redraw protected seq=${sequence - 1} " +
-                        "records=$recordCount datagrams=$datagramCount"
+                    "large redraw paced seq=${sequence - 1} " +
+                        "records=$recordCount datagrams=$datagramCount " +
+                        "wireBytes=$wireBytes repeat=$duplicateDatagrams"
                 )
             }
         } catch (error: Exception) {
+            Log.e(
+                "ESP32MirrorSend",
+                "frame send failed seq=$sequence",
+                error
+            )
             if (repairThisFrame) {
                 repairRequested.set(true)
             }
