@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "navigation.h"
 
 #define MIRROR_WIDTH 240
 #define MIRROR_HEIGHT 240
@@ -22,6 +23,12 @@ void mirror_display_status(const char *headline, const char *detail,
                            uint16_t accent);
 esp_err_t mirror_display_draw_control_overlay(bool control_mode,
                                               bool zoom_adjust);
+esp_err_t mirror_display_navigation(navigation_direction_t direction,
+                                    uint32_t distance_m,
+                                    uint16_t eta_minutes, bool arrived,
+                                    navigation_light_state_t light_state,
+                                    uint8_t light_seconds,
+                                    const char *road);
 
 size_t mirror_display_chunk_capacity(void);
 esp_err_t mirror_display_draw_tile(int x, int y, int width, int height,

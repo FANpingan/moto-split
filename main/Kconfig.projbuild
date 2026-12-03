@@ -2,13 +2,14 @@ menu "ESP32 screen mirror"
 
     config APP_MIRROR_AP_SSID
         string "Wi-Fi AP SSID"
-        default "ESP32-MIRROR"
+        default "xshixiong"
 
     config APP_MIRROR_AP_PASSWORD
         string "Wi-Fi AP password"
-        default "mirror1234"
+        default ""
         help
-            WPA2 password with at least 8 characters.
+            Leave empty for an open access point. Otherwise use at least
+            8 characters for WPA2.
 
     config APP_MIRROR_TCP_PORT
         int "TCP mirror port"

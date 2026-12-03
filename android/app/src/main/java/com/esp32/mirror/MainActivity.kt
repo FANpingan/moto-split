@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var action: Button
     private lateinit var statusText: TextView
     private lateinit var accessibilityStatus: TextView
+    private lateinit var navigationStatus: TextView
     private var pendingStart = false
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusUpdater = object : Runnable {
@@ -55,13 +56,14 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
         root.addView(TextView(this).apply {
-            text = "ESP32 Screen Mirror"
+            text = "moto助手"
             textSize = 28f
             gravity = Gravity.CENTER
         }, matchWrap())
         root.addView(TextView(this).apply {
-            text = "先连接 ESP32-MIRROR 热点，再开始传屏。\n" +
+            text = "先连接 xshixiong 热点，再开始传屏（无需密码）。\n" +
                 "导航时可切到后台，通过通知停止传屏。\n" +
+                "导航锁屏更新需要开启通知读取和高德界面读取权限。\n" +
                 "如果手机提示热点无网络，请保留连接并开启移动数据。"
             textSize = 15f
             gravity = Gravity.CENTER
@@ -114,6 +116,35 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }, matchWrap())
+        navigationStatus = TextView(this).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, pad / 2, 0, 0)
+        }
+        root.addView(navigationStatus, matchWrap())
+        root.addView(Button(this).apply {
+            text = "开启高德锁屏导航权限"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }, matchWrap())
+        root.addView(Button(this).apply {
+            text = "测试导航面板"
+            setOnClickListener {
+                MirrorService.offerTestNavigation()
+                Toast.makeText(
+                    this@MainActivity,
+                    "已发送 15 秒测试导航",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }, matchWrap())
+        root.addView(Button(this).apply {
+            text = "退出导航显示"
+            setOnClickListener {
+                MirrorService.clearNavigation()
+            }
+        }, matchWrap())
 
         action = Button(this).apply {
             text = if (MirrorService.running) "停止传屏" else "开始传屏"
@@ -150,9 +181,15 @@ class MainActivity : Activity() {
         statusText.text = MirrorService.status
         accessibilityStatus.text =
             if (MirrorAccessibilityService.isEnabled(this)) {
-                "远程触控权限：已开启"
+                "远程触控 + 高德界面读取：已开启"
             } else {
-                "远程触控权限：未开启"
+                "远程触控 + 高德界面读取：未开启"
+            }
+        navigationStatus.text =
+            if (MirrorNotificationListenerService.isEnabled(this)) {
+                "高德通知/锁屏读取：已开启"
+            } else {
+                "高德通知/锁屏读取：未开启"
             }
     }
 

@@ -1,4 +1,5 @@
 /build/
+/sdkconfig
 /sdkconfig.old
 /android/.gradle/
 /android/.gradle-home/
@@ -7,6 +8,10 @@
 
 # Local build and diagnostic artifacts
 /ESP32-Screen-Mirror-debug.apk
+/moto-assistant-debug.apk
 /phone-screen.png
+/dist/
+/android/current.png
+/android/window.xml
 /tools/mirror-header.bin
 *.log

@@ -22,6 +22,7 @@
 #include "mirror_control.h"
 #include "mirror_display.h"
 #include "mirror_protocol.h"
+#include "navigation.h"
 #include "touch_input.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
@@ -29,14 +30,17 @@
 #define MIRROR_COLOR_GREEN 0x5EE9
 #define MIRROR_COLOR_ICE 0x76FD
 #define MIRROR_COLOR_AMBER 0xFD20
-#define FRAME_REPAIR_TIMEOUT_US (180LL * 1000)
-#define FRAME_REPAIR_INTERVAL_US (250LL * 1000)
+#define FRAME_REPAIR_TIMEOUT_US (90LL * 1000)
+#define FRAME_REPAIR_INTERVAL_US (120LL * 1000)
+#define MAX_SELECTIVE_MISSING_DATAGRAMS 16
 
 static const char *TAG = "screen_mirror";
 static esp_netif_t *s_ap_netif;
 static uint8_t
     s_decoded_tiles[MIRROR_UDP_MAX_RECORDS_PER_DATAGRAM]
                    [MIRROR_TILE_SIZE * MIRROR_TILE_SIZE];
+static int64_t s_last_repair_log_us;
+static uint32_t s_repair_log_suppressed;
 
 static uint16_t read_le16(const uint8_t *data)
 {
@@ -48,6 +52,14 @@ static uint32_t read_le32(const uint8_t *data)
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
            ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
+
+typedef struct {
+    bool valid;
+    uint32_t frame_sequence;
+    uint16_t missing_count;
+    int64_t requested_us;
+    uint8_t missing_bitmap[MIRROR_CONTROL_MISSING_BITMAP_BYTES];
+} repair_tracker_t;
 
 static size_t udp_tile_data_size(uint8_t encoding, size_t pixel_count)
 {
@@ -129,6 +141,92 @@ static bool datagram_set_complete(const uint8_t *seen, uint8_t count)
     return true;
 }
 
+static uint16_t datagram_missing_count(const uint8_t *seen, uint8_t count)
+{
+    uint16_t missing = 0;
+    for (uint8_t index = 0; index < count; ++index) {
+        uint8_t mask = (uint8_t)(1u << (index & 0x07));
+        if ((seen[index >> 3] & mask) == 0) {
+            ++missing;
+        }
+    }
+    return missing;
+}
+
+static void build_missing_bitmap(const uint8_t *seen, uint8_t count,
+                                 uint8_t *missing)
+{
+    memset(missing, 0, MIRROR_CONTROL_MISSING_BITMAP_BYTES);
+    for (uint8_t index = 0; index < count; ++index) {
+        uint8_t mask = (uint8_t)(1u << (index & 0x07));
+        if ((seen[index >> 3] & mask) == 0) {
+            missing[index >> 3] |= mask;
+        }
+    }
+}
+
+static void request_frame_repair(repair_tracker_t *tracker,
+                                 uint32_t frame_sequence,
+                                 const uint8_t *seen, uint8_t datagram_count,
+                                 int64_t now_us)
+{
+    if (datagram_count == 0) {
+        return;
+    }
+    uint16_t missing_count =
+        datagram_missing_count(seen, datagram_count);
+    if (missing_count == 0) {
+        return;
+    }
+
+    uint8_t missing[MIRROR_CONTROL_MISSING_BITMAP_BYTES] = {0};
+    bool selective =
+        datagram_count <= 224 &&
+        missing_count <= MAX_SELECTIVE_MISSING_DATAGRAMS;
+    if (selective) {
+        build_missing_bitmap(seen, datagram_count, missing);
+    }
+    bool same_frame =
+        tracker->valid && tracker->frame_sequence == frame_sequence;
+    bool same_request =
+        selective && same_frame &&
+        tracker->missing_count == missing_count &&
+        memcmp(tracker->missing_bitmap, missing, sizeof(missing)) == 0;
+    if ((same_request || (!selective && same_frame)) &&
+        now_us - tracker->requested_us < FRAME_REPAIR_INTERVAL_US) {
+        return;
+    }
+
+    bool queued =
+        selective
+        ? mirror_control_post_datagram_repair(
+              frame_sequence, datagram_count, missing_count, missing)
+        : mirror_control_post(MIRROR_CONTROL_REQUEST_KEYFRAME,
+                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (!queued) {
+        return;
+    }
+
+    tracker->valid = true;
+    tracker->frame_sequence = frame_sequence;
+    tracker->missing_count = missing_count;
+    tracker->requested_us = now_us;
+    memcpy(tracker->missing_bitmap, missing, sizeof(missing));
+    if (s_last_repair_log_us == 0 ||
+        now_us - s_last_repair_log_us >= 1000LL * 1000) {
+        ESP_LOGW(TAG,
+                 "repair requested seq=%" PRIu32
+                 " missing=%u/%u type=%s suppressed=%" PRIu32,
+                 frame_sequence, missing_count, datagram_count,
+                 selective ? "selective" : "keyframe",
+                 s_repair_log_suppressed);
+        s_last_repair_log_us = now_us;
+        s_repair_log_suppressed = 0;
+    } else {
+        ++s_repair_log_suppressed;
+    }
+}
+
 static bool receive_exact(int socket_fd, uint8_t *buffer, size_t size)
 {
     size_t received = 0;
@@ -176,12 +274,16 @@ static void wifi_init_ap(void)
     snprintf((char *)wifi_config.ap.ssid, sizeof(wifi_config.ap.ssid), "%s",
              CONFIG_APP_MIRROR_AP_SSID);
     wifi_config.ap.ssid_len = (uint8_t)strlen((char *)wifi_config.ap.ssid);
-    snprintf((char *)wifi_config.ap.password,
-             sizeof(wifi_config.ap.password), "%s",
-             CONFIG_APP_MIRROR_AP_PASSWORD);
+    const size_t password_length = strlen(CONFIG_APP_MIRROR_AP_PASSWORD);
+    if (password_length > 0) {
+        snprintf((char *)wifi_config.ap.password,
+                 sizeof(wifi_config.ap.password), "%s",
+                 CONFIG_APP_MIRROR_AP_PASSWORD);
+    }
     wifi_config.ap.channel = 6;
     wifi_config.ap.max_connection = 1;
-    wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    wifi_config.ap.authmode =
+        password_length == 0 ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
     wifi_config.ap.pmf_cfg.required = false;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
@@ -289,7 +391,12 @@ static void udp_stream_task(void *arg)
     uint8_t seen_datagrams[32] = {0};
     uint8_t last_datagram_count = 0;
     int64_t frame_started_us = 0;
-    int64_t last_repair_request_us = 0;
+    repair_tracker_t repair_tracker = {0};
+    uint32_t telemetry_reported_sequence = 0;
+    bool have_telemetry_sequence = false;
+    uint32_t telemetry_frame_count = 0;
+    uint64_t telemetry_total_us = 0;
+    uint32_t telemetry_total_missing = 0;
 
     for (;;) {
         struct sockaddr_in source;
@@ -302,20 +409,17 @@ static void udp_stream_task(void *arg)
             if (have_sequence &&
                 !datagram_set_complete(seen_datagrams,
                                        last_datagram_count) &&
-                now_us - frame_started_us > FRAME_REPAIR_TIMEOUT_US &&
-                (last_repair_request_us == 0 ||
-                 now_us - last_repair_request_us >
-                     FRAME_REPAIR_INTERVAL_US)) {
-                mirror_control_post(MIRROR_CONTROL_REQUEST_KEYFRAME,
-                                    0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-                last_repair_request_us = now_us;
-                ESP_LOGW(TAG,
-                         "repair requested for incomplete frame seq=%" PRIu32,
-                         last_sequence);
+                now_us - frame_started_us > FRAME_REPAIR_TIMEOUT_US) {
+                request_frame_repair(&repair_tracker, last_sequence,
+                                     seen_datagrams, last_datagram_count,
+                                     now_us);
             }
             continue;
         }
         if (received < MIRROR_UDP_HEADER_SIZE) {
+            continue;
+        }
+        if (navigation_is_active()) {
             continue;
         }
         uint16_t protocol_version = read_le16(packet + 4);
@@ -360,7 +464,8 @@ static void udp_stream_task(void *arg)
             last_session_token = session_token;
             have_sequence = false;
             memset(seen_datagrams, 0, sizeof(seen_datagrams));
-            last_repair_request_us = 0;
+            memset(&repair_tracker, 0, sizeof(repair_tracker));
+            have_telemetry_sequence = false;
             ESP_LOGI(TAG, "new video session token=%08lx",
                      (unsigned long)session_token);
         }
@@ -370,16 +475,10 @@ static void udp_stream_task(void *arg)
         if (!have_sequence || sequence != last_sequence) {
             if (have_sequence &&
                 !datagram_set_complete(seen_datagrams,
-                                       last_datagram_count) &&
-                (last_repair_request_us == 0 ||
-                 now_us - last_repair_request_us >
-                     FRAME_REPAIR_INTERVAL_US)) {
-                mirror_control_post(MIRROR_CONTROL_REQUEST_KEYFRAME,
-                                    0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-                last_repair_request_us = now_us;
-                ESP_LOGW(TAG,
-                         "repair requested at new frame old_seq=%" PRIu32,
-                         last_sequence);
+                                       last_datagram_count)) {
+                request_frame_repair(&repair_tracker, last_sequence,
+                                     seen_datagrams, last_datagram_count,
+                                     now_us);
             }
             last_sequence = sequence;
             have_sequence = true;
@@ -502,6 +601,42 @@ static void udp_stream_task(void *arg)
         raw_equivalent_bytes +=
             (uint64_t)record_count * MIRROR_TILE_SIZE * MIRROR_TILE_SIZE *
             tile_pixel_bytes;
+        bool frame_complete =
+            datagram_set_complete(seen_datagrams, datagram_count);
+        if (frame_complete || datagram_index + 1 == datagram_count) {
+            uint16_t missing_count =
+                datagram_missing_count(seen_datagrams, datagram_count);
+            if (missing_count > 0) {
+                request_frame_repair(&repair_tracker, sequence,
+                                     seen_datagrams, datagram_count,
+                                     now_us);
+            }
+            if (!have_telemetry_sequence ||
+                telemetry_reported_sequence != sequence) {
+                uint32_t frame_us =
+                    (uint32_t)(now_us - frame_started_us);
+                if (mirror_control_post_stream_telemetry(
+                        sequence, datagram_count, missing_count,
+                        frame_us)) {
+                    telemetry_reported_sequence = sequence;
+                    have_telemetry_sequence = true;
+                    ++telemetry_frame_count;
+                    telemetry_total_us += frame_us;
+                    telemetry_total_missing += missing_count;
+                    if (telemetry_frame_count % 60 == 0) {
+                        ESP_LOGI(TAG,
+                                 "telemetry frames=%" PRIu32
+                                 " avg_frame=%" PRIu32
+                                 " ms avg_missing=%" PRIu32,
+                                 telemetry_frame_count,
+                                 (uint32_t)(telemetry_total_us /
+                                            telemetry_frame_count / 1000),
+                                 (uint32_t)(telemetry_total_missing /
+                                            telemetry_frame_count));
+                    }
+                }
+            }
+        }
         if (datagram_index + 1 == datagram_count) {
             mirror_input_render_overlay_if_needed();
         }
@@ -572,7 +707,7 @@ static void mirror_server_task(void *arg)
         ESP_LOGI(TAG, "phone connected");
         mirror_display_status("PHONE CONNECTED", "WAITING FOR FRAME",
                               MIRROR_COLOR_GREEN);
-        const char ready[] = "ESP32-MIRROR READY\n";
+        const char ready[] = "MOTO-SPLIT READY\n";
         send(client, ready, sizeof(ready) - 1, 0);
 
         bool streaming = false;
@@ -707,6 +842,7 @@ void app_main(void)
                           MIRROR_COLOR_ICE);
     wifi_init_ap();
     mirror_control_init();
+    navigation_init();
     esp_err_t touch_err = mirror_input_init();
     if (touch_err != ESP_OK) {
         ESP_LOGW(TAG, "touch unavailable, mirror-only mode: %s",

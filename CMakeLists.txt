@@ -1,4 +1,4 @@
 cmake_minimum_required(VERSION 3.16)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(screen_mirror VERSION 1.25.0)
+project(screen_mirror VERSION 1.28.0)

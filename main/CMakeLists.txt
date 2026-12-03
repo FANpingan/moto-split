@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "mirror_control.c"
         "mirror_display.c"
+        "navigation.c"
         "touch_input.c"
     INCLUDE_DIRS "."
     REQUIRES

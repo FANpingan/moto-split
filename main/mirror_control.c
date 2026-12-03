@@ -17,14 +17,19 @@
 #define CONTROL_MAGIC_2 'R'
 #define CONTROL_MAGIC_3 'C'
 #define CONTROL_PROTOCOL_VERSION 1
-#define CONTROL_PACKET_SIZE 40
-#define CONTROL_QUEUE_LENGTH 12
+#define CONTROL_PACKET_SIZE 64
+#define CONTROL_QUEUE_LENGTH 16
 #define CONTROL_SOCKET_PORT 82
 #define CONTROL_PEER_TIMEOUT_US (10LL * 1000 * 1000)
 
 typedef struct {
     uint8_t type;
     float args[5];
+    uint32_t frame_sequence;
+    uint16_t datagram_count;
+    uint16_t missing_count;
+    uint32_t frame_us;
+    uint8_t missing_bitmap[MIRROR_CONTROL_MISSING_BITMAP_BYTES];
 } control_event_t;
 
 typedef struct {
@@ -131,9 +136,21 @@ static void control_task(void *argument)
         write_le32(packet + 8, sequence++);
         write_le32(packet + 12, peer.viewport_version);
         write_le32(packet + 16, peer.session_token);
-        for (size_t index = 0; index < 5; ++index) {
-            write_le_float(packet + 20 + index * sizeof(float),
-                           event.args[index]);
+        if (event.type == MIRROR_CONTROL_REQUEST_DATAGRAMS ||
+            event.type == MIRROR_CONTROL_STREAM_TELEMETRY) {
+            write_le32(packet + 20, event.frame_sequence);
+            write_le16(packet + 24, event.datagram_count);
+            write_le16(packet + 26, event.missing_count);
+            write_le32(packet + 28, event.frame_us);
+            if (event.type == MIRROR_CONTROL_REQUEST_DATAGRAMS) {
+                memcpy(packet + 36, event.missing_bitmap,
+                       sizeof(event.missing_bitmap));
+            }
+        } else {
+            for (size_t index = 0; index < 5; ++index) {
+                write_le_float(packet + 20 + index * sizeof(float),
+                               event.args[index]);
+            }
         }
 
         struct sockaddr_in destination = {
@@ -202,6 +219,42 @@ bool mirror_control_post(mirror_control_type_t type, float arg0, float arg1,
     control_event_t event = {
         .type = (uint8_t)type,
         .args = {arg0, arg1, arg2, arg3, arg4},
+    };
+    return xQueueSend(s_queue, &event, 0) == pdTRUE;
+}
+
+bool mirror_control_post_datagram_repair(
+    uint32_t frame_sequence, uint16_t datagram_count, uint16_t missing_count,
+    const uint8_t missing_bitmap[MIRROR_CONTROL_MISSING_BITMAP_BYTES])
+{
+    if (s_queue == NULL || missing_bitmap == NULL || datagram_count == 0 ||
+        missing_count == 0 || datagram_count > 224) {
+        return false;
+    }
+    control_event_t event = {
+        .type = MIRROR_CONTROL_REQUEST_DATAGRAMS,
+        .frame_sequence = frame_sequence,
+        .datagram_count = datagram_count,
+        .missing_count = missing_count,
+    };
+    memcpy(event.missing_bitmap, missing_bitmap,
+           sizeof(event.missing_bitmap));
+    return xQueueSend(s_queue, &event, 0) == pdTRUE;
+}
+
+bool mirror_control_post_stream_telemetry(
+    uint32_t frame_sequence, uint16_t datagram_count, uint16_t missing_count,
+    uint32_t frame_us)
+{
+    if (s_queue == NULL || datagram_count == 0) {
+        return false;
+    }
+    control_event_t event = {
+        .type = MIRROR_CONTROL_STREAM_TELEMETRY,
+        .frame_sequence = frame_sequence,
+        .datagram_count = datagram_count,
+        .missing_count = missing_count,
+        .frame_us = frame_us,
     };
     return xQueueSend(s_queue, &event, 0) == pdTRUE;
 }

@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MirrorService : Service() {
@@ -65,6 +66,9 @@ class MirrorService : Service() {
         private const val UDP_PROTOCOL_VERSION = 5
         private const val UDP_HEADER_SIZE = 32
         private const val UDP_MAX_PAYLOAD = 1280
+        private const val UDP_DATAGRAM_CAPACITY = UDP_HEADER_SIZE + UDP_MAX_PAYLOAD
+        private const val MAX_DATAGRAMS_PER_FRAME = 144
+        private const val RETAINED_FRAME_COUNT = 2
         private const val MAX_RECORDS_PER_DATAGRAM = 16
         private const val DATAGRAM_PAUSE_NANOS = 1_250_000L
         private const val REPAIR_DATAGRAM_PAUSE_NANOS = 1_500_000L
@@ -84,7 +88,8 @@ class MirrorService : Service() {
         private const val ENCODING_PALETTE_16 = 5
 
         private const val CONTROL_PROTOCOL_VERSION = 1
-        private const val CONTROL_PACKET_SIZE = 40
+        private const val CONTROL_PACKET_SIZE = 64
+        private const val CONTROL_LEGACY_PACKET_SIZE = 40
         private const val CONTROL_PAN = 1
         private const val CONTROL_ZOOM = 2
         private const val CONTROL_RESET = 3
@@ -93,6 +98,10 @@ class MirrorService : Service() {
         private const val CONTROL_LONG_PRESS = 6
         private const val CONTROL_MODE_SWITCH = 7
         private const val CONTROL_REQUEST_KEYFRAME = 8
+        private const val CONTROL_REQUEST_DATAGRAMS = 9
+        private const val CONTROL_STREAM_TELEMETRY = 10
+        private const val CONTROL_MISSING_BITMAP_BYTES = 28
+        private const val NAVIGATION_STALE_TIMEOUT_MS = 30_000L
         private val UDP_MAGIC =
             byteArrayOf('M'.code.toByte(), 'I'.code.toByte(),
                 'R'.code.toByte(), 'U'.code.toByte())
@@ -103,6 +112,31 @@ class MirrorService : Service() {
         @Volatile
         var status = "未启动"
             private set
+        @Volatile
+        private var activeService: MirrorService? = null
+
+        fun offerNavigation(update: NavigationUpdate) {
+            val service = activeService ?: return
+            if (!running) return
+            service.sendNavigation(update)
+        }
+
+        fun offerTestNavigation() {
+            activeService?.sendNavigation(NavigationUpdate.test(), true)
+        }
+
+        fun clearNavigation() {
+            activeService?.sendNavigation(NavigationUpdate.inactive())
+        }
+    }
+
+    private class RetainedFrame {
+        val data = ByteArray(MAX_DATAGRAMS_PER_FRAME * UDP_DATAGRAM_CAPACITY)
+        val lengths = IntArray(MAX_DATAGRAMS_PER_FRAME)
+        var valid = false
+        var sequence = -1L
+        var datagramCount = 0
+        var session = 0
     }
 
     private val sender = Executors.newSingleThreadExecutor()
@@ -136,9 +170,11 @@ class MirrorService : Service() {
     private val packet = ByteArray(
         4 + TILE_COUNT * (TILE_RECORD_HEADER_BYTES + TILE_DATA_BYTES)
     )
-    private val udpPacket = ByteArray(UDP_HEADER_SIZE + UDP_MAX_PAYLOAD)
+    private val udpPacket = ByteArray(UDP_DATAGRAM_CAPACITY)
     private val udpBuffer =
         ByteBuffer.wrap(udpPacket).order(ByteOrder.LITTLE_ENDIAN)
+    private val retainedFrames =
+        Array(RETAINED_FRAME_COUNT) { RetainedFrame() }
     private val recordOffsets = IntArray(TILE_COUNT)
     private val recordLengths = IntArray(TILE_COUNT)
     private val datagramBoundaries = IntArray(TILE_COUNT + 1)
@@ -170,7 +206,17 @@ class MirrorService : Service() {
     private var captureFormatLogged = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-
+    private var powerManager: PowerManager? = null
+    private val navigationLock = Any()
+    private val navigationPacket = ByteArray(80)
+    private val navigationBuffer =
+        ByteBuffer.wrap(navigationPacket).order(ByteOrder.LITTLE_ENDIAN)
+    private var navigationSocket: DatagramSocket? = null
+    private var navigationSequence = 0
+    @Volatile
+    private var navigationModeActive = false
+    private var manualNavigationUntil = 0L
+    private var lastNavigationUpdateAt = 0L
     private var udpSocket: DatagramSocket? = null
     private var controlSocket: DatagramSocket? = null
     private var udpAddress: InetAddress? = null
@@ -203,6 +249,15 @@ class MirrorService : Service() {
     private var frameRawTiles = 0
     private var frameSolidTiles = 0
     private var framePaletteTiles = 0
+    @Volatile
+    private var adaptiveDatagramPauseNanos = DATAGRAM_PAUSE_NANOS
+    @Volatile
+    private var adaptiveFrameIntervalMs = MIN_FRAME_INTERVAL_MS
+    private var healthyTelemetryFrames = 0
+    private var totalTelemetryFrames = 0L
+    private var totalTelemetryFrameUs = 0L
+    private var totalTelemetryMissing = 0L
+    private var extendedControlMessages = 0L
     private var framesSinceKeyframe = 0
     @Volatile
     private var encodedViewportVersion = 1
@@ -241,6 +296,10 @@ class MirrorService : Service() {
         fastMode = intent?.getBooleanExtra("fast_mode", true) ?: true
         viewport.setCoverMode(centerCrop)
         sessionToken = SecureRandom().nextInt().let { if (it == 0) 1 else it }
+        retainedFrames.forEach { it.valid = false }
+        adaptiveDatagramPauseNanos = DATAGRAM_PAUSE_NANOS
+        adaptiveFrameIntervalMs = MIN_FRAME_INTERVAL_MS
+        healthyTelemetryFrames = 0
         val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
         @Suppress("DEPRECATION")
         val resultData = intent?.getParcelableExtra<Intent>("resultData")
@@ -251,6 +310,7 @@ class MirrorService : Service() {
 
         startForegroundMirroring()
         running = true
+        activeService = this
         status = "正在启动屏幕采集..."
         consecutiveFailures = 0
         hasPreviousFrame = false
@@ -258,6 +318,7 @@ class MirrorService : Service() {
         framesSinceKeyframe = 0
 
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        powerManager = power
         wakeLock = power.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "esp32mirror:capture"
@@ -278,6 +339,12 @@ class MirrorService : Service() {
         try {
             controlSocket = DatagramSocket(0).apply {
                 soTimeout = 500
+            }
+            navigationSocket = DatagramSocket().apply {
+                try {
+                    sendBufferSize = 16 * 1024
+                } catch (_: Exception) {
+                }
             }
         } catch (error: Exception) {
             status = "控制通道创建失败：${error.message}"
@@ -405,9 +472,26 @@ class MirrorService : Service() {
         val processStartedAt = SystemClock.elapsedRealtime()
         var handedOff = false
         try {
+            if (navigationModeActive) {
+                val now = SystemClock.elapsedRealtime()
+                val navigationExpired =
+                    if (manualNavigationUntil > 0L) {
+                        now >= manualNavigationUntil
+                    } else {
+                        now - lastNavigationUpdateAt >
+                            NAVIGATION_STALE_TIMEOUT_MS
+                    }
+                if (navigationExpired) {
+                    sendNavigation(NavigationUpdate.inactive())
+                }
+            }
+            if (powerManager?.isInteractive == false) {
+                sending.set(false)
+                return
+            }
             val now = SystemClock.elapsedRealtime()
             if (!sending.compareAndSet(false, true)) return
-            if (now - lastFrameAt < MIN_FRAME_INTERVAL_MS) {
+            if (now - lastFrameAt < adaptiveFrameIntervalMs) {
                 sending.set(false)
                 return
             }
@@ -787,6 +871,15 @@ class MirrorService : Service() {
                 groupStart += recordsInDatagram
             }
             datagramBoundaries[datagramCount] = recordCount
+            if (datagramCount > MAX_DATAGRAMS_PER_FRAME) {
+                throw IllegalStateException(
+                    "frame needs $datagramCount datagrams; " +
+                        "limit is $MAX_DATAGRAMS_PER_FRAME"
+                )
+            }
+            val retainedFrame =
+                retainedFrames[Math.floorMod(sequence, RETAINED_FRAME_COUNT)]
+            retainedFrame.valid = false
             val socket = requireNotNull(udpSocket)
             val address = requireNotNull(udpAddress)
             val ctrlPort = requireNotNull(controlSocket).localPort
@@ -824,18 +917,38 @@ class MirrorService : Service() {
                         payloadSize
                     )
                 }
-                datagram.length = UDP_HEADER_SIZE + payloadSize
+                val datagramLength = UDP_HEADER_SIZE + payloadSize
+                datagram.length = datagramLength
+                val retainedOffset = datagramIndex * UDP_DATAGRAM_CAPACITY
+                System.arraycopy(
+                    udpPacket,
+                    0,
+                    retainedFrame.data,
+                    retainedOffset,
+                    datagramLength
+                )
+                retainedFrame.lengths[datagramIndex] = datagramLength
                 socket.send(datagram)
                 if (duplicateDatagrams) {
                     socket.send(datagram)
                 }
                 if (datagramIndex + 1 < datagramCount) {
                     LockSupport.parkNanos(
-                        if (reliableFrame) REPAIR_DATAGRAM_PAUSE_NANOS
-                        else DATAGRAM_PAUSE_NANOS
+                        if (reliableFrame) {
+                            max(
+                                adaptiveDatagramPauseNanos,
+                                REPAIR_DATAGRAM_PAUSE_NANOS
+                            )
+                        } else {
+                            adaptiveDatagramPauseNanos
+                        }
                     )
                 }
             }
+            retainedFrame.sequence = sequence.toLong() and 0xFFFFFFFFL
+            retainedFrame.datagramCount = datagramCount
+            retainedFrame.session = sessionToken
+            retainedFrame.valid = true
             sequence++
             framesSinceKeyframe = if (fullFrame) 0 else framesSinceKeyframe + 1
             sentViewportVersion = encodedViewportVersion
@@ -967,8 +1080,228 @@ class MirrorService : Service() {
         }, 500L, 500L, TimeUnit.MILLISECONDS)
     }
 
+    private fun sendNavigation(update: NavigationUpdate, manual: Boolean = false) {
+        synchronized(navigationLock) {
+            val socket = navigationSocket ?: return
+            if (socket.isClosed) return
+            val address = udpAddress
+                ?: try {
+                    InetAddress.getByName(host)
+                } catch (_: Exception) {
+                    return
+                }
+
+            navigationPacket.fill(0)
+            navigationBuffer.clear()
+            navigationBuffer.put('M'.code.toByte())
+                .put('I'.code.toByte())
+                .put('R'.code.toByte())
+                .put('N'.code.toByte())
+                .putShort(2.toShort())
+                .put(update.direction.toByte())
+                .put(
+                    ((if (update.active) 1 else 0) or
+                        (if (update.arrived) 2 else 0)).toByte()
+                )
+                .putInt(update.distanceMeters)
+                .putInt(navigationSequence++)
+                .putShort(update.etaMinutes.toShort())
+                .put(update.lightState.toByte())
+                .put(update.lightSeconds.coerceIn(0, 300).toByte())
+            val roadBytes = update.road.toByteArray(Charsets.US_ASCII)
+            System.arraycopy(
+                roadBytes,
+                0,
+                navigationPacket,
+                20,
+                min(roadBytes.size, 44)
+            )
+            try {
+                socket.send(
+                    DatagramPacket(
+                        navigationPacket,
+                        navigationPacket.size,
+                        address,
+                        83
+                    )
+                )
+                navigationModeActive = update.active
+                if (update.active) {
+                    lastNavigationUpdateAt = SystemClock.elapsedRealtime()
+                }
+                manualNavigationUntil =
+                    if (manual && update.active) {
+                        SystemClock.elapsedRealtime() + 15_000L
+                    } else {
+                        0L
+                    }
+                Log.i(
+                    "ESP32MirrorNav",
+                    "sent active=${update.active} direction=${update.direction} " +
+                        "distance=${update.distanceMeters} eta=${update.etaMinutes} " +
+                        "light=${update.lightSeconds}/${update.lightState}"
+                )
+            } catch (error: Exception) {
+                Log.w(
+                    "ESP32MirrorNav",
+                    "send failed: ${error.message}"
+                )
+            }
+        }
+    }
+
+    private fun requestDatagramRepair(
+        frameSequence: Long,
+        datagramCount: Int,
+        missingCount: Int,
+        missingBitmap: ByteArray
+    ) {
+        if (datagramCount <= 0 || datagramCount > MAX_DATAGRAMS_PER_FRAME ||
+            missingCount <= 0
+        ) {
+            return
+        }
+        try {
+            sender.execute {
+                retransmitDatagrams(
+                    frameSequence,
+                    datagramCount,
+                    missingCount,
+                    missingBitmap
+                )
+            }
+        } catch (error: Exception) {
+            Log.w(
+                "ESP32MirrorRepair",
+                "could not queue datagram repair: ${error.message}"
+            )
+        }
+    }
+
+    private fun retransmitDatagrams(
+        frameSequence: Long,
+        datagramCount: Int,
+        missingCount: Int,
+        missingBitmap: ByteArray
+    ) {
+        val socket = udpSocket
+        val address = udpAddress
+        if (socket == null || socket.isClosed || address == null) return
+        val retained =
+            retainedFrames[
+                Math.floorMod(frameSequence, RETAINED_FRAME_COUNT.toLong()).toInt()
+            ]
+        if (!retained.valid ||
+            retained.sequence != frameSequence ||
+            retained.session != sessionToken ||
+            retained.datagramCount != datagramCount
+        ) {
+            Log.i(
+                "ESP32MirrorRepair",
+                "retained frame unavailable seq=$frameSequence"
+            )
+            return
+        }
+
+        var resent = 0
+        for (index in 0 until datagramCount) {
+            val mask = 1 shl (index and 7)
+            if ((missingBitmap[index ushr 3].toInt() and mask) == 0) continue
+            val offset = index * UDP_DATAGRAM_CAPACITY
+            val length = retained.lengths[index]
+            if (length <= 0) continue
+            try {
+                socket.send(
+                    DatagramPacket(
+                        retained.data,
+                        offset,
+                        length,
+                        address,
+                        port
+                    )
+                )
+                resent++
+                if (resent < missingCount) {
+                    LockSupport.parkNanos(adaptiveDatagramPauseNanos)
+                }
+            } catch (error: Exception) {
+                Log.w(
+                    "ESP32MirrorRepair",
+                    "datagram repair failed seq=$frameSequence " +
+                        "index=$index: ${error.message}"
+                )
+                break
+            }
+        }
+        if (resent > 0) {
+            Log.i(
+                "ESP32MirrorRepair",
+                "selective repair seq=$frameSequence " +
+                    "datagrams=$resent/$datagramCount"
+            )
+        }
+    }
+
+    private fun handleStreamTelemetry(
+        frameSequence: Long,
+        datagramCount: Int,
+        missingCount: Int,
+        frameUs: Long
+    ) {
+        if (datagramCount <= 0 || datagramCount > MAX_DATAGRAMS_PER_FRAME ||
+            frameUs <= 0 || frameUs > 5_000_000L
+        ) {
+            return
+        }
+        totalTelemetryFrames++
+        totalTelemetryFrameUs += frameUs
+        totalTelemetryMissing += missingCount
+
+        val underPressure = missingCount > 0 || frameUs > 65_000L
+        if (underPressure) {
+            healthyTelemetryFrames = 0
+            adaptiveDatagramPauseNanos = min(
+                2_500_000L,
+                adaptiveDatagramPauseNanos + 150_000L
+            )
+            adaptiveFrameIntervalMs = min(
+                55L,
+                adaptiveFrameIntervalMs + 2L
+            )
+        } else if (frameUs <= 42_000L) {
+            healthyTelemetryFrames++
+            if (healthyTelemetryFrames >= 6) {
+                healthyTelemetryFrames = 0
+                adaptiveDatagramPauseNanos = max(
+                    1_000_000L,
+                    adaptiveDatagramPauseNanos - 50_000L
+                )
+                adaptiveFrameIntervalMs = max(
+                    MIN_FRAME_INTERVAL_MS,
+                    adaptiveFrameIntervalMs - 1L
+                )
+            }
+        } else {
+            healthyTelemetryFrames = 0
+        }
+
+        status =
+            "传屏中，设备 ${frameUs / 1000} ms，缺包 $missingCount/" +
+                "$datagramCount，节拍 ${adaptiveFrameIntervalMs} ms"
+        if (totalTelemetryFrames % 30L == 0L) {
+            Log.i(
+                "ESP32MirrorFlow",
+                "seq=$frameSequence telemetry=$totalTelemetryFrames " +
+                    "avgFrameUs=${totalTelemetryFrameUs / totalTelemetryFrames} " +
+                    "avgMissing=${totalTelemetryMissing / totalTelemetryFrames} " +
+                    "pauseUs=${adaptiveDatagramPauseNanos / 1000} " +
+                    "frameMs=$adaptiveFrameIntervalMs"
+            )
+        }
+    }
+
     private fun handleControlPacket(datagram: DatagramPacket) {
-        if (datagram.length < CONTROL_PACKET_SIZE) return
+        if (datagram.length < CONTROL_LEGACY_PACKET_SIZE) return
         val buffer = ByteBuffer.wrap(
             datagram.data,
             datagram.offset,
@@ -990,6 +1323,20 @@ class MirrorService : Service() {
         val controlSequence = buffer.int.toLong() and 0xFFFFFFFFL
         val viewportVersion = buffer.int
         val token = buffer.int
+        if (type == CONTROL_REQUEST_DATAGRAMS ||
+            type == CONTROL_STREAM_TELEMETRY
+        ) {
+            extendedControlMessages++
+            if (extendedControlMessages <= 3L ||
+                extendedControlMessages % 60L == 0L
+            ) {
+                Log.i(
+                    "ESP32MirrorFlow",
+                    "control rx type=$type len=${datagram.length} " +
+                        "seq=$controlSequence tokenMatch=${token == sessionToken}"
+                )
+            }
+        }
         if (token != sessionToken) return
         if (lastControlSequence >= 0) {
             if (controlSequence == lastControlSequence) {
@@ -1003,6 +1350,35 @@ class MirrorService : Service() {
             }
         }
         lastControlSequence = controlSequence
+
+        if (type == CONTROL_REQUEST_DATAGRAMS ||
+            type == CONTROL_STREAM_TELEMETRY
+        ) {
+            if (datagram.length < CONTROL_PACKET_SIZE) return
+            val frameSequence = buffer.int.toLong() and 0xFFFFFFFFL
+            val datagramCount = buffer.short.toInt() and 0xFFFF
+            val missingCount = buffer.short.toInt() and 0xFFFF
+            val frameUs = buffer.int.toLong() and 0xFFFFFFFFL
+            buffer.int
+            val missingBitmap = ByteArray(CONTROL_MISSING_BITMAP_BYTES)
+            buffer.get(missingBitmap)
+            if (type == CONTROL_REQUEST_DATAGRAMS) {
+                requestDatagramRepair(
+                    frameSequence,
+                    datagramCount,
+                    missingCount,
+                    missingBitmap
+                )
+            } else {
+                handleStreamTelemetry(
+                    frameSequence,
+                    datagramCount,
+                    missingCount,
+                    frameUs
+                )
+            }
+            return
+        }
         val args = FloatArray(5) { buffer.float }
 
         when (type) {
@@ -1171,7 +1547,7 @@ class MirrorService : Service() {
             if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
             else @Suppress("DEPRECATION") Notification.Builder(this)
         val notification = builder
-            .setContentTitle("ESP32 Screen Mirror")
+            .setContentTitle("moto助手")
             .setContentText("Streaming to $host:$port")
             .setSmallIcon(android.R.drawable.ic_menu_share)
             .setContentIntent(openIntent)
@@ -1193,6 +1569,9 @@ class MirrorService : Service() {
     override fun onDestroy() {
         val wasRunning = running
         running = false
+        if (navigationModeActive) {
+            sendNavigation(NavigationUpdate.inactive())
+        }
         if (wasRunning) {
             status = "已停止"
         }
@@ -1209,6 +1588,8 @@ class MirrorService : Service() {
         udpSocket = null
         controlSocket?.close()
         controlSocket = null
+        navigationSocket?.close()
+        navigationSocket = null
         udpAddress = null
         resolvedHost = null
         captureThread?.quitSafely()
@@ -1221,6 +1602,9 @@ class MirrorService : Service() {
         sender.shutdownNow()
         controlExecutor.shutdownNow()
         heartbeatExecutor.shutdownNow()
+        if (activeService === this) {
+            activeService = null
+        }
         super.onDestroy()
     }
 }
