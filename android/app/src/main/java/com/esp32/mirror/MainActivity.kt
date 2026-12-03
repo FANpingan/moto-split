@@ -35,7 +35,6 @@ class MainActivity : Activity() {
     private lateinit var action: Button
     private lateinit var statusText: TextView
     private lateinit var accessibilityStatus: TextView
-    private lateinit var navigationStatus: TextView
     private var pendingStart = false
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusUpdater = object : Runnable {
@@ -116,36 +115,6 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }, matchWrap())
-        navigationStatus = TextView(this).apply {
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setPadding(0, pad / 2, 0, 0)
-        }
-        root.addView(navigationStatus, matchWrap())
-        root.addView(Button(this).apply {
-            text = "开启高德锁屏导航权限"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            }
-        }, matchWrap())
-        root.addView(Button(this).apply {
-            text = "测试导航面板"
-            setOnClickListener {
-                MirrorService.offerTestNavigation()
-                Toast.makeText(
-                    this@MainActivity,
-                    "已发送 15 秒测试导航",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }, matchWrap())
-        root.addView(Button(this).apply {
-            text = "退出导航显示"
-            setOnClickListener {
-                MirrorService.clearNavigation()
-            }
-        }, matchWrap())
-
         action = Button(this).apply {
             text = if (MirrorService.running) "停止传屏" else "开始传屏"
             setOnClickListener { toggleMirror() }
@@ -184,12 +153,6 @@ class MainActivity : Activity() {
                 "远程触控 + 高德界面读取：已开启"
             } else {
                 "远程触控 + 高德界面读取：未开启"
-            }
-        navigationStatus.text =
-            if (MirrorNotificationListenerService.isEnabled(this)) {
-                "高德通知/锁屏读取：已开启"
-            } else {
-                "高德通知/锁屏读取：未开启"
             }
     }
 
