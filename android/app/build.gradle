@@ -12,8 +12,8 @@ android {
         minSdk 26
         targetSdk 35
         setProperty('archivesBaseName', 'moto-assistant')
-        versionCode 45
-        versionName '1.39.0-smart'
+        versionCode 49
+        versionName '1.39.4-smart'
     }
 
     buildTypes {

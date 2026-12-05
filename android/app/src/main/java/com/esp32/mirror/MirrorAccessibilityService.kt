@@ -37,6 +37,7 @@ class MirrorAccessibilityService : AccessibilityService() {
             val service = instance ?: return false
             return service.dispatchGesture(gesture, null, null)
         }
+
     }
 
     override fun onServiceConnected() {

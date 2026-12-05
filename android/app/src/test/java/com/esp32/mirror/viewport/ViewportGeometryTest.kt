@@ -18,6 +18,21 @@ class ViewportGeometryTest {
     }
 
     @Test
+    fun singleResetUsesTheLargestSquareOnTheShortScreenAxis() {
+        val rect = ViewportGeometry.sourceRect(
+            ViewportRegion.singleDefault(),
+            1080,
+            2400,
+            aspectRatio = 1f
+        )
+
+        assertEquals(1080f, rect.width, 0.01f)
+        assertEquals(1080f, rect.height, 0.01f)
+        assertEquals(0f, rect.left, 0.01f)
+        assertEquals(660f, rect.top, 0.01f)
+    }
+
+    @Test
     fun splitRegionKeepsTwoToOneSourcePixels() {
         val rect = ViewportGeometry.sourceRect(
             ViewportRegion(0.5f, 0.25f, 0.9f, 0.2f),
@@ -64,5 +79,40 @@ class ViewportGeometryTest {
         assertEquals(portrait.width, portrait.height, 0.01f)
         assertEquals(landscape.width, landscape.height, 0.01f)
         assertTrue(landscape.width > portrait.width)
+    }
+
+    @Test
+    fun maximumScaleFillsTheNarrowSourceDimension() {
+        val region = ViewportGeometry.resizeRegionForAspect(
+            ViewportRegion.singleDefault(),
+            10_000f,
+            1080,
+            2400,
+            1f
+        )
+        val rect = ViewportGeometry.sourceRect(region, 1080, 2400, 1f)
+
+        assertEquals(1080f, rect.width, 0.01f)
+        assertEquals(1080f, rect.height, 0.01f)
+        assertEquals(0f, rect.left, 0.01f)
+        assertEquals(660f, rect.top, 0.01f)
+    }
+
+    @Test
+    fun splitMaximumScaleFillsWidthWithoutCrossingTheSourceBounds() {
+        val region = ViewportGeometry.resizeRegionForAspect(
+            ViewportRegion.topDefault(),
+            10_000f,
+            1080,
+            2400,
+            2f
+        )
+        val rect = ViewportGeometry.sourceRect(region, 1080, 2400, 2f)
+
+        assertEquals(1080f, rect.width, 0.01f)
+        assertEquals(540f, rect.height, 0.01f)
+        assertEquals(0f, rect.left, 0.01f)
+        assertTrue(rect.top >= 0f)
+        assertTrue(rect.bottom <= 2400f)
     }
 }

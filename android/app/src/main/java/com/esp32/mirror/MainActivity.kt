@@ -442,6 +442,15 @@ class MainActivity : Activity() {
         UiTheme.secondaryButton(this, profilePickerButton)
         profileCard.addView(profilePickerButton, matchWrap())
         profileCard.addView(Button(this).apply {
+            text = "删除已保存配置"
+            setOnClickListener { showDeleteProfileDialog() }
+        }.also {
+            UiTheme.secondaryButton(this, it)
+            it.setTextColor(UiTheme.RED)
+        }, matchWrap().apply {
+            topMargin = dp(8)
+        })
+        profileCard.addView(Button(this).apply {
             text = "保存当前为配置"
             setOnClickListener { showSaveProfileDialog() }
         }.also { UiTheme.primaryButton(this, it) }, matchWrap().apply {
@@ -820,6 +829,55 @@ class MainActivity : Activity() {
             "已设为下次启动配置：${updated.profileName}"
         }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showDeleteProfileDialog() {
+        refreshProfileControls()
+        val deletable = cachedProfiles.filter {
+            it.packageName != AppProfile.GLOBAL_PACKAGE
+        }
+        if (deletable.isEmpty()) {
+            Toast.makeText(this, "还没有可删除的应用配置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = deletable.map(::profileDisplayLabel).toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择要删除的配置")
+            .setItems(labels) { _, index ->
+                val profile = deletable.getOrNull(index) ?: return@setItems
+                AlertDialog.Builder(this)
+                    .setTitle("删除配置？")
+                    .setMessage(profileDisplayLabel(profile))
+                    .setPositiveButton("删除") { _, _ ->
+                        val activeWasDeleted =
+                            profileRepository.activeProfileId() == profile.profileId
+                        if (profileRepository.delete(profile.profileId)) {
+                            MirrorService.refreshSmartSettings()
+                            refreshProfileControls()
+                            updateServiceState()
+                            val suffix = if (activeWasDeleted) {
+                                "，已回退到全局默认"
+                            } else {
+                                ""
+                            }
+                            Toast.makeText(
+                                this,
+                                "已删除 ${profile.profileName}$suffix",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                this,
+                                "该配置无法删除",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showSaveProfileDialog() {

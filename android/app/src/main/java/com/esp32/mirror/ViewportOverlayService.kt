@@ -21,7 +21,6 @@ import android.content.pm.ServiceInfo
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -263,12 +262,16 @@ class ViewportOverlayService : Service() {
                 alpha = 245
             }
         }
-        root.addView(TextView(this).apply {
-            text = "选择工具 · ${targetPackage.ifBlank { AppProfile.GLOBAL_PACKAGE }}"
+        val dragHandle = TextView(this).apply {
+            text = "选择工具  ⠿  按住此处移动"
             setTextColor(UiTheme.CYAN)
             textSize = 13f
             maxLines = 1
-        })
+            setPadding(dp(4), dp(5), dp(4), dp(8))
+            isClickable = true
+        }
+        root.addView(dragHandle)
+        makeToolbarDraggable(dragHandle)
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -299,6 +302,7 @@ class ViewportOverlayService : Service() {
         }
         row.addButton("缩小") { resizeActive(0.85f) }
         row.addButton("放大") { resizeActive(1.18f) }
+        row.addButton("铺满") { maximizeActive() }
         row.addButton("复位") { resetActive() }
         row.addButton("交换") {
             if (layout.mode == ViewportMode.SPLIT_HORIZONTAL) {
@@ -324,9 +328,9 @@ class ViewportOverlayService : Service() {
             )
         )
         val params = baseWindowParams().apply {
-            width = (screenWidth - dp(24)).coerceAtLeast(dp(280))
+            width = toolbarWidth()
             height = WindowManager.LayoutParams.WRAP_CONTENT
-            x = dp(12)
+            x = ((screenWidth - width) / 2).coerceAtLeast(0)
             y = dp(42)
         }
         windowManager.addView(root, params)
@@ -337,10 +341,51 @@ class ViewportOverlayService : Service() {
     private fun updateToolbarPosition() {
         val view = toolbar ?: return
         val params = toolbarParams ?: return
-        params.width = (screenWidth - dp(24)).coerceAtLeast(dp(280))
-        params.x = dp(12)
-        params.y = dp(42)
+        val width = toolbarWidth()
+        params.width = width
+        params.x = params.x.coerceIn(0, (screenWidth - width).coerceAtLeast(0))
+        params.y = params.y.coerceIn(
+            0,
+            (screenHeight - view.height.coerceAtLeast(dp(120))).coerceAtLeast(0)
+        )
         runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    private fun toolbarWidth(): Int =
+        min(screenWidth - dp(12), dp(260)).coerceAtLeast(dp(220))
+
+    private fun makeToolbarDraggable(handle: View) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var downWindowX = 0
+        var downWindowY = 0
+        handle.setOnTouchListener { _, event ->
+            val view = toolbar ?: return@setOnTouchListener false
+            val params = toolbarParams ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downWindowX = params.x
+                    downWindowY = params.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val width = params.width.coerceAtLeast(1)
+                    val height = view.height.coerceAtLeast(dp(120))
+                    params.x = (downWindowX + event.rawX - downRawX)
+                        .roundToInt()
+                        .coerceIn(0, (screenWidth - width).coerceAtLeast(0))
+                    params.y = (downWindowY + event.rawY - downRawY)
+                        .roundToInt()
+                        .coerceIn(0, (screenHeight - height).coerceAtLeast(0))
+                    runCatching { windowManager.updateViewLayout(view, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
     }
 
     private fun raiseToolbar() {
@@ -373,6 +418,20 @@ class ViewportOverlayService : Service() {
             Area.BOTTOM -> ViewportRegion.bottomDefault()
         }
         layout = setRegion(layout, activeArea, reset)
+        updateSelectionWindows()
+    }
+
+    private fun maximizeActive() {
+        val current = regionFor(activeArea)
+        val aspect = if (activeArea == Area.SINGLE) 1f else 2f
+        val maxRegion = ViewportGeometry.resizeRegionForAspect(
+            current,
+            10_000f,
+            screenWidth,
+            screenHeight,
+            aspect
+        )
+        layout = setRegion(layout, activeArea, maxRegion)
         updateSelectionWindows()
     }
 
@@ -542,6 +601,12 @@ class ViewportOverlayService : Service() {
         BOTTOM_RECT
     }
 
+    private enum class GestureMode {
+        NONE,
+        DRAG,
+        SCALE
+    }
+
     private inner class SelectionOverlayView(
         val area: Area,
         initialShape: SelectionShape
@@ -550,11 +615,16 @@ class ViewportOverlayService : Service() {
         var region: ViewportRegion = ViewportRegion.singleDefault()
         var onRegionChanged: ((ViewportRegion) -> Unit)? = null
         var onInteractionStarted: (() -> Unit)? = null
+        private var gestureMode = GestureMode.NONE
         private var downRawX = 0f
         private var downRawY = 0f
         private var downRegion = region
+        private var scaleStartRegion = region
+        private var scaleStartSpan = 1f
+        private var previewRegion: ViewportRegion? = null
+        private var previewScalePercent: Int? = null
         private val path = Path()
-        private val bounds = RectF()
+        private val pathBounds = RectF()
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
@@ -566,23 +636,6 @@ class ViewportOverlayService : Service() {
             color = Color.WHITE
             textSize = dp(11).toFloat()
         }
-        private val scaleDetector = ScaleGestureDetector(
-            context,
-            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                override fun onScale(detector: ScaleGestureDetector): Boolean {
-                    val aspect = if (area == Area.SINGLE) 1f else 2f
-                    region = ViewportGeometry.resizeRegionForAspect(
-                        region,
-                        detector.scaleFactor,
-                        screenWidth,
-                        screenHeight,
-                        aspect
-                    )
-                    onRegionChanged?.invoke(region)
-                    return true
-                }
-            }
-        )
 
         init {
             setBackgroundColor(Color.TRANSPARENT)
@@ -606,7 +659,29 @@ class ViewportOverlayService : Service() {
             }
             fill.color = Color.argb(68, Color.red(color), Color.green(color), Color.blue(color))
             stroke.color = color
-            buildPath()
+            val aspect = if (area == Area.SINGLE) 1f else 2f
+            pathBounds.set(0f, 0f, width.toFloat(), height.toFloat())
+            previewRegion?.takeIf { (previewScalePercent ?: 100) <= 100 }?.let { preview ->
+                val base = ViewportGeometry.sourceRect(
+                    scaleStartRegion,
+                    screenWidth,
+                    screenHeight,
+                    aspect
+                )
+                val current = ViewportGeometry.sourceRect(
+                    preview,
+                    screenWidth,
+                    screenHeight,
+                    aspect
+                )
+                pathBounds.set(
+                    current.left - base.left,
+                    current.top - base.top,
+                    current.right - base.left,
+                    current.bottom - base.top
+                )
+            }
+            buildPath(pathBounds)
             canvas.drawPath(path, fill)
             canvas.drawPath(path, stroke)
             val label = when (shape) {
@@ -626,20 +701,40 @@ class ViewportOverlayService : Service() {
                 dp(28).toFloat()
             }
             canvas.drawText(label, dp(8).toFloat(), labelY, labelPaint)
+            previewScalePercent?.let { percent ->
+                val text = "缩放 ${percent}%"
+                val x = width * 0.5f - labelPaint.measureText(text) * 0.5f
+                canvas.drawText(text, x, height - dp(8).toFloat(), labelPaint)
+            }
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            scaleDetector.onTouchEvent(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    gestureMode = GestureMode.DRAG
                     downRawX = event.rawX
                     downRawY = event.rawY
                     downRegion = region
+                    previewRegion = null
+                    previewScalePercent = null
                     onInteractionStarted?.invoke()
                     return true
                 }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (event.pointerCount >= 2) {
+                        gestureMode = GestureMode.SCALE
+                        scaleStartRegion = region
+                        scaleStartSpan = pointerSpan(event).coerceAtLeast(1f)
+                        previewRegion = region
+                        previewScalePercent = 100
+                        invalidate()
+                    }
+                    return true
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!scaleDetector.isInProgress) {
+                    if (gestureMode == GestureMode.SCALE) {
+                        updateScale(event)
+                    } else if (gestureMode == GestureMode.DRAG) {
                         region = ViewportGeometry.moveRegion(
                             downRegion,
                             (event.rawX - downRawX) / screenWidth,
@@ -649,39 +744,99 @@ class ViewportOverlayService : Service() {
                     }
                     return true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (gestureMode == GestureMode.SCALE) {
+                        updateScale(event)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (gestureMode == GestureMode.SCALE) {
+                        previewRegion = null
+                        previewScalePercent = null
+                        onRegionChanged?.invoke(region)
+                    }
+                    gestureMode = GestureMode.NONE
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (gestureMode == GestureMode.SCALE) {
+                        region = scaleStartRegion
+                        previewRegion = null
+                        previewScalePercent = null
+                        onRegionChanged?.invoke(region)
+                    }
+                    gestureMode = GestureMode.NONE
                     return true
                 }
             }
             return true
         }
 
-        private fun buildPath() {
+        private fun updateScale(event: MotionEvent) {
+            if (event.pointerCount < 2 || scaleStartSpan <= 0f) return
+            val scale = pointerSpan(event) / scaleStartSpan
+            val aspect = if (area == Area.SINGLE) 1f else 2f
+            region = ViewportGeometry.resizeRegionForAspect(
+                scaleStartRegion,
+                scale,
+                screenWidth,
+                screenHeight,
+                aspect
+            )
+            previewRegion = region
+            previewScalePercent = (scale * 100f).roundToInt().coerceIn(1, 999)
+            invalidate()
+        }
+
+        private fun pointerSpan(event: MotionEvent): Float {
+            if (event.pointerCount < 2) return 0f
+            val dx = event.getX(0) - event.getX(1)
+            val dy = event.getY(0) - event.getY(1)
+            return kotlin.math.hypot(dx, dy)
+        }
+
+        private fun buildPath(bounds: RectF) {
             path.reset()
-            val width = this.width.toFloat()
-            val height = this.height.toFloat()
+            val width = bounds.width()
+            val height = bounds.height()
             when (shape) {
                 SelectionShape.CIRCLE -> {
                     val radius = min(width, height) * 0.5f
-                    path.addCircle(width * 0.5f, height * 0.5f, radius, Path.Direction.CW)
+                    path.addCircle(
+                        bounds.centerX(),
+                        bounds.centerY(),
+                        radius,
+                        Path.Direction.CW
+                    )
                 }
                 SelectionShape.SQUARE,
                 SelectionShape.TOP_RECT,
                 SelectionShape.BOTTOM_RECT -> {
-                    path.addRect(0f, 0f, width, height, Path.Direction.CW)
+                    path.addRect(bounds, Path.Direction.CW)
                 }
                 SelectionShape.TOP_HALF -> {
                     val radius = min(width * 0.5f, height)
-                    bounds.set(width * 0.5f - radius, height - radius, width * 0.5f + radius, height + radius)
-                    path.moveTo(bounds.left, height)
-                    path.addArc(bounds, 180f, 180f)
+                    val arcBounds = RectF(
+                        bounds.centerX() - radius,
+                        bounds.bottom - radius,
+                        bounds.centerX() + radius,
+                        bounds.bottom + radius
+                    )
+                    path.moveTo(arcBounds.left, bounds.bottom)
+                    path.addArc(arcBounds, 180f, 180f)
                     path.close()
                 }
                 SelectionShape.BOTTOM_HALF -> {
                     val radius = min(width * 0.5f, height)
-                    bounds.set(width * 0.5f - radius, -radius, width * 0.5f + radius, radius)
-                    path.moveTo(bounds.right, 0f)
-                    path.addArc(bounds, 0f, 180f)
+                    val arcBounds = RectF(
+                        bounds.centerX() - radius,
+                        bounds.top - radius,
+                        bounds.centerX() + radius,
+                        bounds.top + radius
+                    )
+                    path.moveTo(arcBounds.right, bounds.top)
+                    path.addArc(arcBounds, 0f, 180f)
                     path.close()
                 }
             }
