@@ -15,3 +15,8 @@
 /android/window.xml
 /tools/mirror-header.bin
 *.log
+
+# Local device-test screenshots and UI hierarchy dumps
+/*.png
+/*.xml
+/android/..*.png

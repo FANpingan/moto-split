@@ -274,16 +274,9 @@ static void wifi_init_ap(void)
     snprintf((char *)wifi_config.ap.ssid, sizeof(wifi_config.ap.ssid), "%s",
              CONFIG_APP_MIRROR_AP_SSID);
     wifi_config.ap.ssid_len = (uint8_t)strlen((char *)wifi_config.ap.ssid);
-    const size_t password_length = strlen(CONFIG_APP_MIRROR_AP_PASSWORD);
-    if (password_length > 0) {
-        snprintf((char *)wifi_config.ap.password,
-                 sizeof(wifi_config.ap.password), "%s",
-                 CONFIG_APP_MIRROR_AP_PASSWORD);
-    }
     wifi_config.ap.channel = 6;
     wifi_config.ap.max_connection = 1;
-    wifi_config.ap.authmode =
-        password_length == 0 ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    wifi_config.ap.authmode = WIFI_AUTH_OPEN;
     wifi_config.ap.pmf_cfg.required = false;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));

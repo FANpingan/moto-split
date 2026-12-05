@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">moto助手</string>
-    <string name="accessibility_description">允许 ESP32 圆盘发送触摸手势，并读取高德地图的导航界面与通知，以显示道路、转向和红绿灯倒计时。</string>
+    <string name="accessibility_description">允许 ESP32 圆盘发送触摸手势，读取高德地图导航信息，并识别前台应用以便自动应用智能取景配置。</string>
 </resources>

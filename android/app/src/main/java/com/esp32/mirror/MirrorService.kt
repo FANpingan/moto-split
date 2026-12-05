@@ -34,6 +34,13 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import android.view.WindowManager
+import com.esp32.mirror.profile.AppProfileRepository
+import com.esp32.mirror.viewport.SmartViewportController
+import com.esp32.mirror.viewport.ViewportGestureMapper
+import com.esp32.mirror.viewport.ViewportLayout
+import com.esp32.mirror.viewport.ViewportLayoutSnapshot
+import com.esp32.mirror.viewport.ViewportRenderer
+import com.esp32.mirror.viewport.ViewportVersionGuard
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -128,6 +135,42 @@ class MirrorService : Service() {
         fun clearNavigation() {
             activeService?.sendNavigation(NavigationUpdate.inactive())
         }
+
+        fun latestPreview(): Bitmap? = activeService?.copyLatestPreview()
+
+        fun captureSourceSize(): Pair<Int, Int>? {
+            val service = activeService ?: return null
+            if (!running || service.captureImageWidth <= 0 ||
+                service.captureImageHeight <= 0
+            ) {
+                return null
+            }
+            return service.captureImageWidth to service.captureImageHeight
+        }
+
+        fun currentSmartLayout(): ViewportLayoutSnapshot? =
+            activeService?.smartController?.snapshot()
+
+        fun currentProfileLabel(): String {
+            val service = activeService ?: return ""
+            return service.currentProfileName
+        }
+
+        fun applySmartLayout(layout: ViewportLayout, profileName: String? = null) {
+            activeService?.applySmartLayoutNow(layout, profileName)
+        }
+
+        fun refreshSmartSettings() {
+            activeService?.reloadSmartSettings()
+        }
+
+        fun applyForegroundProfile(packageName: String, orientation: Int) {
+            activeService?.applyForegroundProfileNow(packageName, orientation)
+        }
+
+        fun setSmartEditorActive(active: Boolean) {
+            activeService?.setSmartEditorPaused(active)
+        }
     }
 
     private class RetainedFrame {
@@ -193,7 +236,17 @@ class MirrorService : Service() {
         isDither = true
     }
     private val viewport = ViewportController(OUTPUT_SIZE, VERTICAL_OFFSET_PX)
+    private val smartController = SmartViewportController()
+    private val smartRenderer = ViewportRenderer()
+    private val captureLock = Any()
     private var captureBitmap: Bitmap? = null
+    private lateinit var profileRepository: AppProfileRepository
+    @Volatile
+    private var smartEnabled = false
+    @Volatile
+    private var smartEditorPaused = false
+    @Volatile
+    private var currentProfileName = ""
 
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
@@ -316,6 +369,9 @@ class MirrorService : Service() {
         hasPreviousFrame = false
         forceKeyframe = true
         framesSinceKeyframe = 0
+        profileRepository = AppProfileRepository(this)
+        smartEditorPaused = false
+        reloadSmartSettings()
 
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         powerManager = power
@@ -464,6 +520,7 @@ class MirrorService : Service() {
                 (screenWidth > screenHeight)
             ) {
                 createCaptureSurface()
+                reloadSmartSettings()
             }
         }, 300)
     }
@@ -537,35 +594,56 @@ class MirrorService : Service() {
             }
             captureImageWidth = width
             captureImageHeight = height
-            val padded = captureBitmap
-                ?.takeIf { it.width == paddedWidth && it.height == height }
-                ?: Bitmap.createBitmap(
-                    paddedWidth,
-                    height,
-                    Bitmap.Config.ARGB_8888
-                ).also {
-                    captureBitmap?.recycle()
-                    captureBitmap = it
-                }
-            plane.buffer.rewind()
-            padded.copyPixelsFromBuffer(plane.buffer)
+            val padded = synchronized(captureLock) {
+                val bitmap = captureBitmap
+                    ?.takeIf { it.width == paddedWidth && it.height == height }
+                    ?: Bitmap.createBitmap(
+                        paddedWidth,
+                        height,
+                        Bitmap.Config.ARGB_8888
+                    ).also {
+                        captureBitmap?.recycle()
+                        captureBitmap = it
+                    }
+                plane.buffer.rewind()
+                bitmap.copyPixelsFromBuffer(plane.buffer)
+                bitmap
+            }
 
-            val view = viewport.snapshot(width, height)
-            encodedViewportVersion = view.version
-            outputCanvas.drawColor(Color.BLACK)
-            sourceRect.set(
-                view.sourceLeft,
-                view.sourceTop,
-                view.sourceRight,
-                view.sourceBottom
-            )
-            destinationRect.set(
-                view.destinationLeft,
-                view.destinationTop,
-                view.destinationRight,
-                view.destinationBottom
-            )
-            outputCanvas.drawBitmap(padded, sourceRect, destinationRect, paint)
+            if (smartEditorPaused) {
+                sending.set(false)
+                return
+            }
+
+            if (smartEnabled) {
+                val smartSnapshot = smartController.snapshot()
+                smartRenderer.render(
+                    padded,
+                    width,
+                    height,
+                    smartSnapshot,
+                    outputCanvas,
+                    paint
+                )
+                encodedViewportVersion = smartSnapshot.version
+            } else {
+                val view = viewport.snapshot(width, height)
+                encodedViewportVersion = view.version
+                outputCanvas.drawColor(Color.BLACK)
+                sourceRect.set(
+                    view.sourceLeft,
+                    view.sourceTop,
+                    view.sourceRight,
+                    view.sourceBottom
+                )
+                destinationRect.set(
+                    view.destinationLeft,
+                    view.destinationTop,
+                    view.destinationRight,
+                    view.destinationBottom
+                )
+                outputCanvas.drawBitmap(padded, sourceRect, destinationRect, paint)
+            }
 
             outputBitmap.getPixels(
                 pixels,
@@ -763,7 +841,10 @@ class MirrorService : Service() {
             if (ensureConnected()) forceKeyframe = true
             val now = SystemClock.elapsedRealtime()
             repairThisFrame = repairRequested.getAndSet(false)
-            val viewportChanged = encodedViewportVersion != sentViewportVersion
+            val viewportChanged = ViewportVersionGuard.requiresKeyframe(
+                sentViewportVersion,
+                encodedViewportVersion
+            )
             val idleKeyframe =
                 lastSuccessfulSendAt == 0L ||
                 now - lastSuccessfulSendAt >= IDLE_KEYFRAME_INTERVAL_MS
@@ -1080,6 +1161,81 @@ class MirrorService : Service() {
         }, 500L, 500L, TimeUnit.MILLISECONDS)
     }
 
+    private fun reloadSmartSettings() {
+        if (!::profileRepository.isInitialized) return
+        smartEnabled = profileRepository.isSmartEnabled()
+        if (!smartEnabled) {
+            currentProfileName = ""
+            forceKeyframe = true
+            return
+        }
+        val packageName = profileRepository.lastForegroundPackage()
+        val orientation = profileRepository.lastForegroundOrientation()
+            .takeIf { it != 0 }
+            ?: resources.configuration.orientation
+        val profile = profileRepository.findFor(packageName, orientation)
+            ?: profileRepository.globalDefault()
+        currentProfileName = profile.profileName
+        profileRepository.setActiveProfile(profile.profileId)
+        smartController.setLayout(profile.layout)
+        forceKeyframe = true
+        status = "智能取景：${profile.profileName}"
+    }
+
+    private fun applyForegroundProfileNow(packageName: String, orientation: Int) {
+        if (!smartEnabled || !profileRepository.isAutoApplyEnabled() ||
+            profileRepository.isManualLocked()
+        ) {
+            return
+        }
+        val profile = profileRepository.findFor(packageName, orientation)
+            ?: return
+        currentProfileName = profile.profileName
+        profileRepository.setActiveProfile(profile.profileId)
+        smartController.setLayout(profile.layout)
+        forceKeyframe = true
+        status = "已应用配置：${profile.profileName}"
+        Log.i(
+            "ESP32SmartViewport",
+            "auto profile package=$packageName orientation=$orientation"
+        )
+    }
+
+    private fun applySmartLayoutNow(layout: ViewportLayout, profileName: String? = null) {
+        if (!::profileRepository.isInitialized) return
+        profileRepository.setSmartEnabled(true)
+        smartEnabled = true
+        smartController.setLayout(layout)
+        forceKeyframe = true
+        currentProfileName = profileName.orEmpty()
+        status = profileName?.let { "已应用配置：$it" } ?: "智能取景布局已更新"
+    }
+
+    private fun setSmartEditorPaused(paused: Boolean) {
+        smartEditorPaused = paused
+        forceKeyframe = true
+        status = if (paused) {
+            "智能取景编辑中，画面发送已暂停"
+        } else {
+            "智能取景编辑结束，恢复传屏"
+        }
+    }
+
+    private fun copyLatestPreview(): Bitmap? {
+        if (!running) return null
+        return synchronized(captureLock) {
+            val bitmap = captureBitmap ?: return@synchronized null
+            val width = captureImageWidth
+            val height = captureImageHeight
+            if (width <= 0 || height <= 0 ||
+                width > bitmap.width || height > bitmap.height
+            ) {
+                return@synchronized null
+            }
+            Bitmap.createBitmap(bitmap, 0, 0, width, height)
+        }
+    }
+
     private fun sendNavigation(update: NavigationUpdate, manual: Boolean = false) {
         synchronized(navigationLock) {
             val socket = navigationSocket ?: return
@@ -1383,15 +1539,23 @@ class MirrorService : Service() {
 
         when (type) {
             CONTROL_PAN -> {
-                viewport.panByLcdPixels(args[0], args[1])
+                if (smartEnabled) {
+                    smartController.panByLcdPixels(args[0], args[1])
+                } else {
+                    viewport.panByLcdPixels(args[0], args[1])
+                }
                 forceKeyframe = true
             }
             CONTROL_ZOOM -> {
-                viewport.zoomBy(args[0], args[1], args[2])
+                if (smartEnabled) {
+                    smartController.zoomBy(args[0])
+                } else {
+                    viewport.zoomBy(args[0], args[1], args[2])
+                }
                 forceKeyframe = true
             }
             CONTROL_RESET -> {
-                viewport.reset()
+                if (smartEnabled) smartController.reset() else viewport.reset()
                 forceKeyframe = true
                 status = "视野已复位"
             }
@@ -1482,26 +1646,57 @@ class MirrorService : Service() {
         endY: Float,
         durationMs: Long
     ) {
-        if (viewportVersion != viewport.currentVersion()) {
+        val currentVersion =
+            if (smartEnabled) smartController.snapshot().version
+            else viewport.currentVersion()
+        if (!ViewportVersionGuard.accepts(viewportVersion, currentVersion)) {
             Log.w(
                 "ESP32MirrorControl",
-                "drop stale $type gesture: packet_v=$viewportVersion current_v=${viewport.currentVersion()}"
+                "drop stale $type gesture: packet_v=$viewportVersion current_v=$currentVersion"
             )
             return
         }
         val sourceWidth = captureImageWidth
         val sourceHeight = captureImageHeight
         if (sourceWidth <= 0 || sourceHeight <= 0) return
-        val snapshot = viewport.snapshot(sourceWidth, sourceHeight)
-        val start = snapshot.sourcePointForLcd(startX, startY) ?: return
-        val end = snapshot.sourcePointForLcd(endX, endY) ?: start
+        val sourceStart: Float
+        val sourceStartY: Float
+        val sourceEnd: Float
+        val sourceEndY: Float
+        if (smartEnabled) {
+            val mapped = ViewportGestureMapper.map(
+                smartController.snapshot(),
+                startX,
+                startY,
+                endX,
+                endY,
+                sourceWidth,
+                sourceHeight
+            )
+            if (mapped == null) {
+                status = "忽略智能取景圆外或跨区域手势"
+                return
+            }
+            sourceStart = mapped.start.x
+            sourceStartY = mapped.start.y
+            sourceEnd = mapped.end.x
+            sourceEndY = mapped.end.y
+        } else {
+            val snapshot = viewport.snapshot(sourceWidth, sourceHeight)
+            val start = snapshot.sourcePointForLcd(startX, startY) ?: return
+            val end = snapshot.sourcePointForLcd(endX, endY) ?: start
+            sourceStart = start.x
+            sourceStartY = start.y
+            sourceEnd = end.x
+            sourceEndY = end.y
+        }
         val (screenWidth, screenHeight) = currentScreenSize()
         val scaleX = screenWidth.toFloat() / sourceWidth
         val scaleY = screenHeight.toFloat() / sourceHeight
-        val sx = (start.x * scaleX).coerceIn(0.0f, screenWidth - 1.0f)
-        val sy = (start.y * scaleY).coerceIn(0.0f, screenHeight - 1.0f)
-        val ex = (end.x * scaleX).coerceIn(0.0f, screenWidth - 1.0f)
-        val ey = (end.y * scaleY).coerceIn(0.0f, screenHeight - 1.0f)
+        val sx = (sourceStart * scaleX).coerceIn(0.0f, screenWidth - 1.0f)
+        val sy = (sourceStartY * scaleY).coerceIn(0.0f, screenHeight - 1.0f)
+        val ex = (sourceEnd * scaleX).coerceIn(0.0f, screenWidth - 1.0f)
+        val ey = (sourceEndY * scaleY).coerceIn(0.0f, screenHeight - 1.0f)
         val path = Path().apply {
             moveTo(sx, sy)
             lineTo(ex + 0.1f, ey + 0.1f)

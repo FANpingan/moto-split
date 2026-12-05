@@ -421,16 +421,9 @@ void mirror_display_status(const char *headline, const char *detail,
         draw_centered_text(171, detail, detail_scale, COLOR_MUTED, COLOR_BG);
     }
     char hotspot[40];
-    char password[40];
     snprintf(hotspot, sizeof(hotspot), "AP %s", CONFIG_APP_MIRROR_AP_SSID);
-    if (CONFIG_APP_MIRROR_AP_PASSWORD[0] == '\0') {
-        snprintf(password, sizeof(password), "OPEN");
-    } else {
-        snprintf(password, sizeof(password), "PASS %s",
-                 CONFIG_APP_MIRROR_AP_PASSWORD);
-    }
     draw_centered_text(190, hotspot, 1, COLOR_MUTED, COLOR_BG);
-    draw_centered_text(207, password, 1, COLOR_MUTED, COLOR_BG);
+    draw_centered_text(207, "OPEN / NO PASSWORD", 1, COLOR_MUTED, COLOR_BG);
     display_unlock();
 }
 

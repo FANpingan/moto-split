@@ -1,9 +1,13 @@
 package com.esp32.mirror
 
-import android.graphics.PointF
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+data class ViewportSourcePoint(
+    val x: Float,
+    val y: Float
+)
 
 data class ViewportSnapshot(
     val version: Int,
@@ -28,7 +32,7 @@ data class ViewportSnapshot(
     val destinationHeight: Int
         get() = destinationBottom - destinationTop
 
-    fun sourcePointForLcd(x: Float, y: Float): PointF? {
+    fun sourcePointForLcd(x: Float, y: Float): ViewportSourcePoint? {
         if (destinationWidth <= 0 || destinationHeight <= 0 ||
             x < destinationLeft || x >= destinationRight ||
             y < destinationTop || y >= destinationBottom
@@ -39,7 +43,7 @@ data class ViewportSnapshot(
             (x - destinationLeft) / destinationWidth.toFloat()
         val normalizedY =
             (y - destinationTop) / destinationHeight.toFloat()
-        return PointF(
+        return ViewportSourcePoint(
             sourceLeft + normalizedX * sourceCropWidth,
             sourceTop + normalizedY * sourceCropHeight
         )
@@ -96,7 +100,7 @@ class ViewportController(
         if (!ratio.isFinite() || ratio <= 0.0f) return
         val before = createSnapshot()
         val anchor = before.sourcePointForLcd(lcdAnchorX, lcdAnchorY)
-            ?: PointF(centerX, centerY)
+            ?: ViewportSourcePoint(centerX, centerY)
         val normalizedX =
             ((lcdAnchorX - before.destinationLeft) /
                 max(before.destinationWidth, 1)).coerceIn(0.0f, 1.0f)

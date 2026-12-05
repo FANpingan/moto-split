@@ -8,6 +8,8 @@ import android.content.Context
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.esp32.mirror.profile.AppProfileRepository
+import com.esp32.mirror.profile.ForegroundAppDetector
 
 class MirrorAccessibilityService : AccessibilityService() {
     companion object {
@@ -39,11 +41,22 @@ class MirrorAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        ForegroundAppDetector.attach(this) { packageName, orientation ->
+            val repository = AppProfileRepository(this)
+            repository.setLastForegroundPackage(packageName, orientation)
+            if (repository.isAutoApplyEnabled() &&
+                !repository.isManualLocked()
+            ) {
+                MirrorService.applyForegroundProfile(packageName, orientation)
+            }
+        }
         serviceInfo = serviceInfo?.apply {
             flags = flags or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
             eventTypes = eventTypes or
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
             notificationTimeout = 50
@@ -52,6 +65,11 @@ class MirrorAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        ForegroundAppDetector.onAccessibilityEvent(
+            this,
+            event,
+            rootInActiveWindow?.packageName?.toString()
+        )
         val packageName = event.packageName?.toString().orEmpty()
         if (!isAmap(packageName)) return
 
