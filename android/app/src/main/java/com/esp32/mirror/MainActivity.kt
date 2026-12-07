@@ -1,6 +1,7 @@
 package com.esp32.mirror
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.Configuration
@@ -16,6 +17,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -33,6 +36,10 @@ import android.widget.Toast
 import com.esp32.mirror.profile.AppProfile
 import com.esp32.mirror.profile.AppProfileRepository
 import com.esp32.mirror.ui.UiTheme
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
@@ -57,17 +64,37 @@ class MainActivity : Activity() {
     private lateinit var profilePickerButton: Button
     private lateinit var profileStatus: TextView
     private lateinit var foregroundPermissionButton: Button
+    private lateinit var navigationDashboardButton: Button
+    private lateinit var navigationDashboardStatus: TextView
+    private lateinit var navigationCaptureButton: Button
+    private lateinit var navigationPermissionButton: Button
     private lateinit var homeBadge: TextView
     private lateinit var homeTitle: TextView
     private lateinit var homeDetail: TextView
     private lateinit var homeTarget: TextView
     private lateinit var homeViewport: TextView
     private lateinit var topStatus: TextView
+    private lateinit var monitorStatus: TextView
+    private lateinit var monitorAction: TextView
+    private lateinit var monitorDistance: TextView
+    private lateinit var monitorSource: TextView
+    private lateinit var monitorCurrentRoad: TextView
+    private lateinit var monitorNextRoad: TextView
+    private lateinit var monitorRemaining: TextView
+    private lateinit var monitorEta: TextView
+    private lateinit var monitorLane: TextView
+    private lateinit var monitorLight: TextView
+    private lateinit var monitorRaw: TextView
+    private lateinit var monitorHistory: TextView
+    private lateinit var monitorPermissionButton: Button
     private var pages: List<View> = emptyList()
     private var navItems: List<NavItem> = emptyList()
     private var currentPage = 0
     private var pendingStart = false
+    private var pendingNavigationCaptureStart = false
+    private var startNavigationAfterProjection = false
     private var cachedProfiles: List<AppProfile> = emptyList()
+    private var lastListenerReconnectAt = 0L
     private val profileRepository by lazy { AppProfileRepository(this) }
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusUpdater = object : Runnable {
@@ -201,6 +228,7 @@ class MainActivity : Activity() {
             "⌂" to "首页",
             "◉" to "设备",
             "▣" to "取景",
+            "➤" to "导航",
             "•••" to "更多"
         ).mapIndexed { index, (iconText, title) ->
             val itemRoot = LinearLayout(this).apply {
@@ -235,6 +263,7 @@ class MainActivity : Activity() {
             buildHomePage(),
             buildDevicePage(prefs),
             buildViewportPage(),
+            buildNavigationMonitorPage(),
             buildMorePage()
         )
     }
@@ -327,6 +356,48 @@ class MainActivity : Activity() {
             topMargin = dp(8)
         })
         content.addView(quick, cardParams())
+
+        val navigationCard = UiTheme.cardLayout(this, "熄屏自动副屏")
+        navigationDashboardStatus = TextView(this).apply {
+            setTextColor(UiTheme.TEXT_SECONDARY)
+            textSize = 12f
+            setPadding(0, dp(8), 0, dp(10))
+        }
+        navigationCard.addView(navigationDashboardStatus, matchWrap())
+        navigationDashboardButton = Button(this).apply {
+            setOnClickListener { toggleNavigationDashboard() }
+        }
+        UiTheme.primaryButton(this, navigationDashboardButton)
+        navigationCard.addView(navigationDashboardButton, matchWrap())
+        navigationCaptureButton = Button(this).apply {
+            text = "后台采集导航（不录屏）"
+            setOnClickListener { toggleNavigationCapture() }
+        }
+        UiTheme.secondaryButton(this, navigationCaptureButton)
+        navigationCard.addView(navigationCaptureButton, matchWrap().apply {
+            topMargin = dp(8)
+        })
+        navigationPermissionButton = Button(this).apply {
+            text = "开启通知读取权限（可选）"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+        UiTheme.secondaryButton(this, navigationPermissionButton)
+        navigationCard.addView(navigationPermissionButton, matchWrap().apply {
+            topMargin = dp(8)
+        })
+        navigationCard.addView(UiTheme.body(
+            this,
+            "“后台采集导航”优先连接高德 LinkSDK，并保留广播和导航通知兜底；"
+                + "不需要录屏授权，适合先验证熄屏数据。"
+                + "“熄屏接力”则在亮屏时保持实时投屏；手机熄屏后自动切换到自绘副屏，"
+                + "亮屏后立即恢复投屏。\n"
+                + "在 ESP32 上左右滑动切换页面；媒体页可点击上一曲、播放/暂停和下一曲。"
+        ).apply {
+            setPadding(0, dp(12), 0, 0)
+        })
+        content.addView(navigationCard, cardParams())
         return page
     }
 
@@ -489,6 +560,128 @@ class MainActivity : Activity() {
         return page
     }
 
+    private fun buildNavigationMonitorPage(): View {
+        val (page, content) = page(
+            "导航监看",
+            "手机本地解析高德通知与广播，不依赖 ESP32"
+        )
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(10, 45, 69), Color.rgb(16, 30, 63))
+            ).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), Color.rgb(43, 137, 174))
+            }
+        }
+        monitorStatus = TextView(this).apply {
+            text = "●  检查通知权限"
+            setTextColor(UiTheme.AMBER)
+            textSize = 11f
+            letterSpacing = 0.05f
+        }
+        hero.addView(monitorStatus)
+        monitorAction = TextView(this).apply {
+            text = "等待导航"
+            setTextColor(UiTheme.TEXT)
+            textSize = 27f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(0, dp(10), 0, 0)
+        }
+        hero.addView(monitorAction)
+        monitorDistance = TextView(this).apply {
+            text = "--"
+            setTextColor(UiTheme.CYAN)
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            setPadding(0, dp(5), 0, 0)
+        }
+        hero.addView(monitorDistance)
+        monitorSource = TextView(this).apply {
+            text = "尚未收到高德数据"
+            setTextColor(UiTheme.TEXT_SECONDARY)
+            textSize = 11.5f
+            setPadding(0, dp(8), 0, 0)
+        }
+        hero.addView(monitorSource)
+        content.addView(hero, cardParams())
+
+        val fields = UiTheme.cardLayout(this, "解析结果")
+        monitorCurrentRoad = statusRow(fields, "当前道路", "--")
+        monitorNextRoad = statusRow(fields, "下一道路", "--")
+        monitorRemaining = statusRow(fields, "剩余里程 / 时间", "--")
+        monitorEta = statusRow(fields, "ETA / 速度", "--")
+        monitorLane = statusRow(fields, "车道", "--")
+        monitorLight = statusRow(fields, "红绿灯", "--")
+        content.addView(fields, cardParams())
+
+        val rawCard = UiTheme.cardLayout(this, "最近一条原始导航消息")
+        monitorRaw = UiTheme.body(this, "尚未收到高德导航消息").apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 10.5f
+            setTextIsSelectable(true)
+            setPadding(0, dp(8), 0, 0)
+        }
+        rawCard.addView(monitorRaw, matchWrap())
+        content.addView(rawCard, cardParams())
+
+        val historyCard = UiTheme.cardLayout(this, "最近导航消息")
+        monitorHistory = UiTheme.body(this, "暂无记录").apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 10.5f
+            setPadding(0, dp(8), 0, 0)
+        }
+        historyCard.addView(monitorHistory, matchWrap())
+        content.addView(historyCard, cardParams())
+
+        val actions = UiTheme.cardLayout(this, "通知读取")
+        actions.addView(Button(this).apply {
+            text = "立即刷新当前通知"
+            setOnClickListener {
+                if (!MirrorNotificationListenerService.refreshSnapshot()) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "通知监听尚未连接，请先开启通知使用权",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                updateServiceState()
+            }
+        }.also { UiTheme.primaryButton(this, it) }, matchWrap())
+        monitorPermissionButton = Button(this).apply {
+            text = "打开通知使用权设置"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+        UiTheme.secondaryButton(this, monitorPermissionButton)
+        actions.addView(monitorPermissionButton, matchWrap().apply {
+            topMargin = dp(8)
+        })
+        actions.addView(Button(this).apply {
+            text = "清空本次监看记录"
+            setOnClickListener {
+                NavigationMonitorRepository.clearEvents()
+                updateServiceState()
+            }
+        }.also { UiTheme.secondaryButton(this, it) }, matchWrap().apply {
+            topMargin = dp(8)
+        })
+        actions.addView(UiTheme.body(
+            this,
+            "读取高德导航广播、普通导航通知和骑行/步行副屏 res_id 通知，"
+                + "内容仅保存在当前 App 内存中，"
+                + "不会写入磁盘。左转、右转、车道和红绿灯必须由高德实际发送，"
+                + "缺失字段不会补造。"
+        ).apply {
+            setPadding(0, dp(12), 0, 0)
+        })
+        content.addView(actions, cardParams())
+        return page
+    }
+
     private fun buildMorePage(): View {
         val (page, content) = page("更多", "使用说明与安全提示")
         val about = UiTheme.cardLayout(this, "关于 moto助手")
@@ -601,23 +794,48 @@ class MainActivity : Activity() {
 
     private fun updateServiceState() {
         val running = MirrorService.running
+        val navigationCaptureRunning = NavigationCaptureService.running
         action.text = if (running) "停止传屏" else "开始传屏"
         deviceAction.text = action.text
         statusText.text = MirrorService.status
         deviceStatusText.text = MirrorService.status
-        topStatus.text = if (running) "●  传输中" else "●  待机"
-        topStatus.setTextColor(if (running) UiTheme.GREEN else UiTheme.AMBER)
-        topStatus.background = pill(
-            if (running) Color.rgb(13, 52, 45) else Color.rgb(48, 39, 22),
-            if (running) Color.rgb(38, 110, 87) else Color.rgb(116, 87, 36)
+        topStatus.text = when {
+            running -> "●  传输中"
+            navigationCaptureRunning -> "●  导航采集中"
+            else -> "●  待机"
+        }
+        topStatus.setTextColor(
+            if (running || navigationCaptureRunning) UiTheme.GREEN else UiTheme.AMBER
         )
-        homeBadge.text = if (running) "●  无线显示运行中" else "●  设备待机"
-        homeBadge.setTextColor(if (running) UiTheme.GREEN else UiTheme.AMBER)
-        homeTitle.text = if (running) "画面正在传输" else "准备好开始传屏"
-        homeDetail.text = if (running) {
-            "ESP32 已连接，当前画面由智能取景引擎实时合成。"
-        } else {
-            "连接 xshixiong 后，一键把手机画面发送到 ESP32。"
+        topStatus.background = pill(
+            if (running || navigationCaptureRunning) {
+                Color.rgb(13, 52, 45)
+            } else {
+                Color.rgb(48, 39, 22)
+            },
+            if (running || navigationCaptureRunning) {
+                Color.rgb(38, 110, 87)
+            } else {
+                Color.rgb(116, 87, 36)
+            }
+        )
+        homeBadge.text = when {
+            running -> "●  无线显示运行中"
+            navigationCaptureRunning -> "●  高德导航采集中"
+            else -> "●  设备待机"
+        }
+        homeBadge.setTextColor(
+            if (running || navigationCaptureRunning) UiTheme.GREEN else UiTheme.AMBER
+        )
+        homeTitle.text = when {
+            running -> "画面正在传输"
+            navigationCaptureRunning -> "正在读取高德导航"
+            else -> "准备好开始传屏"
+        }
+        homeDetail.text = when {
+            running -> "ESP32 已连接，当前画面由智能取景引擎实时合成。"
+            navigationCaptureRunning -> "后台服务不录屏，熄屏后继续等待高德广播或导航通知。"
+            else -> "连接 xshixiong 后，一键把手机画面发送到 ESP32。"
         }
 
         accessibilityStatus.text =
@@ -655,7 +873,299 @@ class MainActivity : Activity() {
         } else {
             "经典视野"
         }
+        val navigationEnabled = MirrorService.navigationDashboardEnabled
+        navigationDashboardButton.text =
+            if (navigationEnabled) "关闭熄屏接力" else "开启熄屏接力"
+        navigationCaptureButton.text =
+            if (navigationCaptureRunning) "停止后台导航采集" else "后台采集导航（不录屏）"
+        val notificationReaderEnabled =
+            MirrorNotificationListenerService.isEnabled(this)
+        navigationDashboardStatus.text =
+            if (navigationCaptureRunning) {
+                "后台采集运行中 · ${NavigationCaptureService.status}"
+            } else if (navigationEnabled) {
+                "已开启 · ${MirrorService.navigationDashboardStatus()}"
+            } else if (!notificationReaderEnabled) {
+                "LinkSDK 可接收导航；通知权限仅用于消息和媒体"
+            } else {
+                "亮屏实时投屏 · 熄屏后自动切换副屏"
+            }
+        navigationPermissionButton.visibility =
+            if (notificationReaderEnabled) View.GONE else View.VISIBLE
+        refreshNavigationMonitor()
     }
+
+    private fun refreshNavigationMonitor() {
+        if (!::monitorStatus.isInitialized) return
+        val readerEnabled = MirrorNotificationListenerService.isEnabled(this)
+        val captureRunning = NavigationCaptureService.running
+        val snapshot = NavigationMonitorRepository.snapshot()
+        val latest = snapshot.latestEvent
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (readerEnabled && !snapshot.listenerConnected &&
+            nowElapsed - lastListenerReconnectAt >= 3_000L
+        ) {
+            lastListenerReconnectAt = nowElapsed
+            MirrorNotificationListenerService.requestReconnect(this)
+        }
+        val state = latest?.state
+        val activeState = state?.takeIf {
+            it.active && !it.isStale(nowElapsed)
+        }
+        val active = activeState != null
+
+        monitorStatus.text = when {
+            active && latest?.source == NavigationMonitorSource.AMAP_LINK ->
+                "●  高德 LinkSDK 已捕获 · 熄屏可用"
+            active && latest?.source == NavigationMonitorSource.AMAP_BROADCAST &&
+                captureRunning -> "●  高德广播已捕获 · 熄屏采集运行中"
+            latest?.source == NavigationMonitorSource.AMAP_NOTIFICATION &&
+                active -> "●  高德导航通知已捕获"
+            captureRunning && !readerEnabled ->
+                "●  后台采集运行中 · 等待高德导航"
+            captureRunning -> "●  后台采集运行中 · 等待导航"
+            !readerEnabled -> "●  通知读取权限未开启"
+            !snapshot.listenerConnected -> "●  监听服务未连接"
+            snapshot.visiblePackages.any(AmapBroadcastParser::isAmapPackage) ->
+                "●  高德通知可见"
+            latest?.source == NavigationMonitorSource.NAVIGATION_NOTIFICATION ->
+                "●  导航通知已识别"
+            else -> "●  监听已连接 · 高德通知不可见"
+        }
+        monitorStatus.setTextColor(
+            if (active) UiTheme.GREEN
+            else if (readerEnabled && snapshot.listenerConnected) UiTheme.AMBER
+            else UiTheme.RED
+        )
+        monitorAction.text = when {
+            activeState != null -> navigationDirectionLabel(activeState.maneuver)
+            latest != null -> "数据已过期"
+            else -> "等待导航"
+        }
+        monitorDistance.text = if (activeState != null) {
+            formatMonitorDistance(activeState.maneuverDistanceMeters)
+        } else {
+            "--"
+        }
+        monitorSource.text = buildString {
+            if (latest == null) {
+                append("尚未收到高德通知")
+            } else {
+                append(latest.source.label)
+                append(" · ")
+                append(formatEventTime(latest.receivedAtWallMs))
+                if (state != null && state.isStale(nowElapsed)) {
+                    append(" · 已过期")
+                }
+            }
+            append("\n当前可见 ")
+            append(snapshot.activeNotificationCount)
+            append(" 条：")
+            append(
+                snapshot.visiblePackages
+                    .take(8)
+                    .joinToString(", ")
+                    .ifBlank { "无" }
+            )
+            if (snapshot.listenerError.isNotBlank()) {
+                append("\n诊断：")
+                append(snapshot.listenerError)
+            }
+            append("\n后台采集：")
+            append(if (captureRunning) NavigationCaptureService.status else "未启动")
+            append("\nLinkSDK：")
+            append(
+                if (captureRunning) {
+                    NavigationCaptureService.linkStatus
+                } else {
+                    "未启动"
+                }
+            )
+            append(" · 通知权限：")
+            append(if (readerEnabled) "已开启" else "未开启")
+        }
+
+        monitorCurrentRoad.text = state?.currentRoad
+            ?.takeIf { it.isNotBlank() }
+            ?: "--"
+        monitorNextRoad.text = state?.nextRoad
+            ?.takeIf { it.isNotBlank() }
+            ?: "--"
+        monitorRemaining.text = if (activeState != null) {
+            listOf(
+                activeState.remainingDistanceMeters
+                    ?.let(::formatMonitorDistance) ?: "--",
+                activeState.remainingDurationSeconds
+                    ?.let(::formatMonitorDuration) ?: "--"
+            ).joinToString(" · ")
+        } else {
+            "--"
+        }
+        monitorEta.text = if (activeState != null) {
+            listOf(
+                activeState.etaText.ifBlank { "--" },
+                activeState.currentSpeedKph?.let { "$it km/h" } ?: "-- km/h"
+            ).joinToString(" · ")
+        } else {
+            "--"
+        }
+        monitorLane.text = if (activeState != null) {
+            formatLaneGuidance(activeState, latest)
+        } else {
+            "--"
+        }
+        monitorLight.text = if (activeState != null) {
+            activeState.remainingTrafficLights
+                ?.let { "沿途 $it 个红绿灯" }
+                ?: formatTrafficLight(activeState, nowElapsed)
+        } else {
+            "--"
+        }
+
+        monitorRaw.text = if (latest == null) {
+            "尚未收到高德通知。\n\n若高德正在播报但这里仍为空，说明系统没有把这条导航通知交给 moto助手。"
+        } else {
+            buildString {
+                append("title: ").append(latest.title.ifBlank { "--" })
+                append("\ntext: ").append(latest.text.ifBlank { "--" })
+                if (latest.fields.isEmpty()) {
+                    append("\n\n未发现可读取的扩展字段")
+                } else {
+                    latest.fields.take(24).forEach { field ->
+                        append('\n')
+                        append(field.key)
+                        append(" = ")
+                        append(field.value)
+                        append(" [")
+                        append(field.type)
+                        append(']')
+                    }
+                }
+            }
+        }
+        monitorHistory.text = if (snapshot.events.isEmpty()) {
+            "暂无记录"
+        } else {
+            snapshot.events.take(8).joinToString("\n\n") { event ->
+                val eventState = event.state
+                buildString {
+                    append(formatEventTime(event.receivedAtWallMs))
+                    append("  ")
+                    append(event.source.label)
+                    append("  ")
+                    append(
+                        if (eventState == null) {
+                            "无解析结果"
+                        } else {
+                            navigationDirectionLabel(eventState.maneuver)
+                        }
+                    )
+                    if (eventState?.maneuverDistanceMeters != null) {
+                        append("  ")
+                        append(formatMonitorDistance(eventState.maneuverDistanceMeters))
+                    }
+                    append('\n')
+                    append(event.text.ifBlank { event.title }.take(180))
+                }
+            }
+        }
+        monitorPermissionButton.visibility =
+            if (readerEnabled) View.GONE else View.VISIBLE
+    }
+
+    private fun navigationDirectionLabel(direction: Int): String = when (direction) {
+        NavigationUpdate.DIRECTION_STRAIGHT -> "直行"
+        NavigationUpdate.DIRECTION_LEFT -> "左转"
+        NavigationUpdate.DIRECTION_RIGHT -> "右转"
+        NavigationUpdate.DIRECTION_SLIGHT_LEFT -> "向左前方"
+        NavigationUpdate.DIRECTION_SLIGHT_RIGHT -> "向右前方"
+        NavigationUpdate.DIRECTION_UTURN -> "掉头"
+        NavigationUpdate.DIRECTION_ARRIVE -> "已到达"
+        NavigationUpdate.DIRECTION_MERGE -> "汇入道路"
+        NavigationUpdate.DIRECTION_EXIT -> "驶出道路"
+        else -> "导航进行中"
+    }
+
+    private fun formatMonitorDistance(meters: Int?): String {
+        if (meters == null) return "--"
+        return if (meters >= 1_000) {
+            String.format(Locale.ROOT, "%.1f km", meters / 1_000.0)
+        } else {
+            "$meters m"
+        }
+    }
+
+    private fun formatMonitorDuration(seconds: Int?): String {
+        if (seconds == null) return "--"
+        val minutes = (seconds + 59) / 60
+        return if (minutes >= 60) {
+            "${minutes / 60}小时${minutes % 60}分"
+        } else {
+            "${minutes}分钟"
+        }
+    }
+
+    private fun formatLaneGuidance(
+        state: NavigationState,
+        event: NavigationMonitorEvent?
+    ): String {
+        val fromState = state.laneGuidance
+            .flatMap { it.directions }
+            .joinToString(" ") { laneDirectionLabel(it) }
+        if (fromState.isNotBlank()) return fromState
+        val keyed = event?.fields
+            ?.filter {
+                it.key.contains("lane", true) || it.key.contains("车道")
+            }
+            ?.joinToString(" · ") { it.value }
+            .orEmpty()
+        if (keyed.isNotBlank()) return keyed.take(80)
+        return event?.text
+            ?.split('，', ',', '。', '；', ';', '\n')
+            ?.firstOrNull { it.contains("车道") }
+            ?.trim()
+            ?.take(48)
+            ?.ifBlank { null }
+            ?: "--"
+    }
+
+    private fun laneDirectionLabel(direction: Int): String = when (direction) {
+        2 -> "←"
+        3 -> "→"
+        4 -> "↖"
+        5 -> "↗"
+        8 -> "↶"
+        9 -> "↑"
+        else -> "·"
+    }
+
+    private fun formatTrafficLight(
+        state: NavigationState,
+        nowElapsedMs: Long
+    ): String {
+        val light = state.trafficLight ?: return "--"
+        val remaining = light.remainingSeconds(nowElapsedMs)
+        if (remaining == null) return "--"
+        val color = when (light.color) {
+            TrafficLightColor.RED -> "红灯"
+            TrafficLightColor.GREEN -> "绿灯"
+            TrafficLightColor.YELLOW -> "黄灯"
+            else -> "信号灯"
+        }
+        val direction = when (light.direction) {
+            TrafficLightDirection.LEFT -> "左转 "
+            TrafficLightDirection.STRAIGHT -> "直行 "
+            TrafficLightDirection.RIGHT -> "右转 "
+            TrafficLightDirection.U_TURN -> "掉头 "
+            else -> ""
+        }
+        return "$direction$color ${remaining}s"
+    }
+
+    private fun formatEventTime(timestampMs: Long): String =
+        Instant.ofEpochMilli(timestampMs)
+            .atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("HH:mm:ss"))
 
     private fun syncSmartControls() {
         smartEnabled.isChecked = profileRepository.isSmartEnabled()
@@ -671,6 +1181,7 @@ class MainActivity : Activity() {
             updateServiceState()
             return
         }
+        startNavigationAfterProjection = false
         saveSettings()
         saveSmartSettings()
         pendingStart = true
@@ -680,6 +1191,107 @@ class MainActivity : Activity() {
             PackageManager.PERMISSION_GRANTED
         ) {
             requestProjection()
+        }
+    }
+
+    private fun toggleNavigationDashboard() {
+        if (MirrorService.navigationDashboardEnabled) {
+            MirrorService.setNavigationDashboardEnabled(false)
+            updateServiceState()
+            return
+        }
+        ensureNavigationCaptureRunning()
+        if (!MirrorNotificationListenerService.isEnabled(this)) {
+            Toast.makeText(
+                this,
+                "导航广播不需要通知权限；开启通知权限后才能同步消息和媒体",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        if (!MirrorService.running) {
+            startNavigationAfterProjection = true
+            saveSettings()
+            saveSmartSettings()
+            pendingStart = true
+            maybeRequestNotifications()
+            if (Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                requestProjection()
+            }
+            return
+        }
+        MirrorService.setNavigationDashboardEnabled(true)
+        updateServiceState()
+        Toast.makeText(
+            this,
+            "熄屏接力已开启：亮屏继续投屏，熄屏后自动切换到副屏",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun ensureNavigationCaptureRunning() {
+        if (NavigationCaptureService.running) return
+        runCatching {
+            startForegroundService(
+                Intent(this, NavigationCaptureService::class.java).apply {
+                    action = NavigationCaptureService.ACTION_START
+                }
+            )
+        }
+    }
+
+    private fun toggleNavigationCapture() {
+        if (NavigationCaptureService.running) {
+            startService(
+                Intent(this, NavigationCaptureService::class.java)
+                    .setAction(NavigationCaptureService.ACTION_STOP)
+            )
+            updateServiceState()
+            return
+        }
+        if (!MirrorNotificationListenerService.isEnabled(this)) {
+            Toast.makeText(
+                this,
+                "高德 LinkSDK 仍可采集；通知权限未开启只影响消息与媒体同步",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        saveSettings()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNavigationCaptureStart = true
+            maybeRequestNotifications()
+            return
+        }
+        launchNavigationCapture()
+    }
+
+    private fun launchNavigationCapture() {
+        pendingNavigationCaptureStart = false
+        requestBatteryOptimizationExemption()
+        startForegroundService(Intent(this, NavigationCaptureService::class.java).apply {
+            action = NavigationCaptureService.ACTION_START
+        })
+        updateServiceState()
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryOptimizationExemption() {
+        val power = getSystemService(POWER_SERVICE) as? PowerManager ?: return
+        if (power.isIgnoringBatteryOptimizations(packageName)) return
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         }
     }
 
@@ -714,6 +1326,11 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_REQUEST && pendingNavigationCaptureStart) {
+            pendingNavigationCaptureStart = false
+            launchNavigationCapture()
+            return
+        }
         if (requestCode == NOTIFICATION_REQUEST && pendingStart) {
             requestProjection()
         }
@@ -725,6 +1342,7 @@ class MainActivity : Activity() {
         if (requestCode != PROJECTION_REQUEST) return
         pendingStart = false
         if (resultCode != RESULT_OK || data == null) {
+            startNavigationAfterProjection = false
             Toast.makeText(this, "未授予屏幕录制权限", Toast.LENGTH_SHORT).show()
             return
         }
@@ -736,7 +1354,9 @@ class MainActivity : Activity() {
             putExtra("host", prefs.getString("host", "192.168.4.1"))
             putExtra("port", prefs.getInt("port", 81))
             putExtra("fast_mode", prefs.getBoolean("fast_mode", true))
+            putExtra("navigation_dashboard", startNavigationAfterProjection)
         }
+        startNavigationAfterProjection = false
         startForegroundService(intent)
     }
 
@@ -944,6 +1564,7 @@ class MainActivity : Activity() {
     private fun profileTargetLabel(packageName: String): String = when (packageName) {
         AppProfile.GLOBAL_PACKAGE -> "所有应用"
         "com.autonavi.minimap" -> "高德地图"
+        "com.autonavi.amapauto" -> "高德地图车机版"
         "tv.danmaku.bili" -> "哔哩哔哩"
         "com.tencent.mm" -> "微信"
         "com.ss.android.ugc.aweme" -> "抖音"

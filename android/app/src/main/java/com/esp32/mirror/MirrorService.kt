@@ -6,13 +6,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Path
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -45,6 +48,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
+import java.io.FileDescriptor
+import java.io.PrintWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
@@ -77,6 +82,7 @@ class MirrorService : Service() {
         private const val MAX_DATAGRAMS_PER_FRAME = 144
         private const val RETAINED_FRAME_COUNT = 2
         private const val MAX_RECORDS_PER_DATAGRAM = 16
+        private const val NAVIGATION_DASHBOARD_VIEWPORT_VERSION = 0x4E415600
         private const val DATAGRAM_PAUSE_NANOS = 1_250_000L
         private const val REPAIR_DATAGRAM_PAUSE_NANOS = 1_500_000L
         private const val KEYFRAME_INTERVAL_FRAMES = 60
@@ -117,24 +123,55 @@ class MirrorService : Service() {
         var running = false
             private set
         @Volatile
+        var navigationDashboardActive = false
+            private set
+        @Volatile
+        var navigationDashboardEnabled = false
+            private set
+        @Volatile
         var status = "未启动"
             private set
         @Volatile
         private var activeService: MirrorService? = null
 
-        fun offerNavigation(update: NavigationUpdate) {
-            val service = activeService ?: return
-            if (!running) return
-            service.sendNavigation(update)
+        fun offerNavigationState(state: NavigationState) {
+            activeService?.receiveNavigationState(state)
         }
 
-        fun offerTestNavigation() {
-            activeService?.sendNavigation(NavigationUpdate.test(), true)
+        fun offerNotificationNavigation(update: NavigationUpdate) {
+            activeService?.receiveNotificationNavigation(update)
         }
 
         fun clearNavigation() {
-            activeService?.sendNavigation(NavigationUpdate.inactive())
+            activeService?.receiveNavigationState(
+                NavigationState(
+                    active = false,
+                    phase = NavigationPhase.FINISHED,
+                    source = NavigationSource.NOTIFICATION,
+                    updatedAtElapsedMs = SystemClock.elapsedRealtime(),
+                    dataValid = true
+                )
+            )
         }
+
+        fun offerPhoneNotification(item: PhoneNotificationItem) {
+            activeService?.receivePhoneNotification(item)
+        }
+
+        fun removePhoneNotification(key: String) {
+            activeService?.receivePhoneNotificationRemoval(key)
+        }
+
+        fun offerMediaState(state: PhoneMediaState) {
+            activeService?.receiveMediaState(state)
+        }
+
+        fun setNavigationDashboardEnabled(enabled: Boolean) {
+            activeService?.setNavigationDashboardAutoEnabledNow(enabled)
+        }
+
+        fun navigationDashboardStatus(): String =
+            activeService?.navigationDashboardStatus ?: "未启用"
 
         fun latestPreview(): Bitmap? = activeService?.copyLatestPreview()
 
@@ -204,6 +241,15 @@ class MirrorService : Service() {
             }
         }
     }
+    private val navigationDashboardRefresh = object : Runnable {
+        override fun run() {
+            if (!navigationDashboardActive) return
+            navigationDashboardPresentation?.updateNavigation(
+                navigationCoordinator.snapshot(SystemClock.elapsedRealtime())
+            )
+            retryHandler.postDelayed(this, 1_000L)
+        }
+    }
 
     private val pixels = IntArray(OUTPUT_SIZE * OUTPUT_SIZE)
     private val currentRgb565 = ShortArray(OUTPUT_SIZE * OUTPUT_SIZE)
@@ -257,6 +303,7 @@ class MirrorService : Service() {
     private var captureHandler: Handler? = null
     private var captureRestartScheduled = false
     private var captureFormatLogged = false
+    private var screenStateReceiverRegistered = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var powerManager: PowerManager? = null
@@ -269,7 +316,23 @@ class MirrorService : Service() {
     @Volatile
     private var navigationModeActive = false
     private var manualNavigationUntil = 0L
+    @Volatile
     private var lastNavigationUpdateAt = 0L
+    private var latestNavigation = NavigationUpdate.inactive()
+    private val navigationCoordinator = NavigationStateCoordinator()
+    private var amapBroadcastProvider: AmapBroadcastNavigationProvider? = null
+    @Volatile
+    private var navigationDashboardStatus = "未启用"
+    private var navigationDashboardVirtualDisplay: VirtualDisplay? = null
+    private var navigationDashboardReader: ImageReader? = null
+    private var navigationDashboardPresentation: NavigationDashboardPresentation? = null
+    private var navigationFrameBitmap: Bitmap? = null
+    @Volatile
+    private var lastNavigationDashboardFrameAt = 0L
+    private val companionDataLock = Any()
+    private val companionNotifications = mutableListOf<PhoneNotificationItem>()
+    @Volatile
+    private var latestMediaState = PhoneMediaState()
     private var udpSocket: DatagramSocket? = null
     private var controlSocket: DatagramSocket? = null
     private var udpAddress: InetAddress? = null
@@ -331,6 +394,16 @@ class MirrorService : Service() {
             scheduleCaptureRestart()
         }
     }
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF ->
+                    applyNavigationDashboardForScreenState(screenOff = true)
+                Intent.ACTION_SCREEN_ON ->
+                    applyNavigationDashboardForScreenState(screenOff = false)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -364,6 +437,9 @@ class MirrorService : Service() {
         startForegroundMirroring()
         running = true
         activeService = this
+        navigationDashboardActive = false
+        navigationDashboardEnabled = false
+        navigationDashboardStatus = "未启用"
         status = "正在启动屏幕采集..."
         consecutiveFailures = 0
         hasPreviousFrame = false
@@ -375,6 +451,7 @@ class MirrorService : Service() {
 
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         powerManager = power
+        registerScreenStateReceiver()
         wakeLock = power.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "esp32mirror:capture"
@@ -409,7 +486,11 @@ class MirrorService : Service() {
         }
         startControlReceiver()
         startIdleHeartbeat()
-
+        amapBroadcastProvider = AmapBroadcastNavigationProvider(
+            applicationContext
+        ).also {
+            it.start(::receiveNavigationState)
+        }
         val projectionManager =
             getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = projectionManager.getMediaProjection(resultCode, resultData)
@@ -419,7 +500,12 @@ class MirrorService : Service() {
         }
         projectionCallback = object : MediaProjection.Callback() {
             override fun onStop() {
-                stopSelf()
+                if (navigationDashboardActive) {
+                    navigationDashboardStatus = "主屏采集已结束，熄屏导航继续运行"
+                    projection = null
+                } else {
+                    stopSelf()
+                }
             }
         }.also {
             projection?.registerCallback(it, Handler(Looper.getMainLooper()))
@@ -434,6 +520,9 @@ class MirrorService : Service() {
         }
 
         startConnectionRetry()
+        if (intent.getBooleanExtra("navigation_dashboard", false)) {
+            setNavigationDashboardAutoEnabledNow(true)
+        }
         return START_NOT_STICKY
     }
 
@@ -481,6 +570,10 @@ class MirrorService : Service() {
             } catch (_: Exception) {
                 null
             } ?: return@setOnImageAvailableListener
+            if (navigationDashboardActive) {
+                image.close()
+                return@setOnImageAvailableListener
+            }
             try {
                 processImage(image)
             } catch (error: Exception) {
@@ -503,11 +596,12 @@ class MirrorService : Service() {
     }
 
     private fun scheduleCaptureRestart() {
+        if (navigationDashboardActive) return
         if (captureRestartScheduled) return
         captureRestartScheduled = true
         captureHandler?.postDelayed({
             captureRestartScheduled = false
-            if (!running) return@postDelayed
+            if (!running || navigationDashboardActive) return@postDelayed
             val (screenWidth, screenHeight) = currentScreenSize()
             val expectedHeight = max(
                 2,
@@ -525,10 +619,230 @@ class MirrorService : Service() {
         }, 300)
     }
 
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(
+                screenStateReceiver,
+                filter,
+                Context.RECEIVER_NOT_EXPORTED
+            )
+        } else {
+            registerReceiver(screenStateReceiver, filter)
+        }
+        screenStateReceiverRegistered = true
+    }
+
+    private fun setNavigationDashboardAutoEnabledNow(enabled: Boolean) {
+        retryHandler.post {
+            if (!running) return@post
+            navigationDashboardEnabled = enabled
+            if (!enabled) {
+                navigationDashboardStatus = "已关闭"
+                disableNavigationDashboardNow()
+                return@post
+            }
+            navigationDashboardStatus = "亮屏投屏中 · 熄屏后自动切换"
+            applyNavigationDashboardForScreenState()
+        }
+    }
+
+    private fun applyNavigationDashboardForScreenState(
+        screenOff: Boolean? = null
+    ) {
+        retryHandler.post {
+            if (!running || !navigationDashboardEnabled) return@post
+            val shouldShowDashboard =
+                screenOff ?: (powerManager?.isInteractive == false)
+            if (shouldShowDashboard) {
+                enableNavigationDashboardNow()
+            } else {
+                disableNavigationDashboardNow()
+            }
+        }
+    }
+
+    private fun enableNavigationDashboardNow() {
+        if (!navigationDashboardEnabled || navigationDashboardActive) return
+
+        // Keep the MediaProjection mirror alive after the screen turns off.
+        // Android 14+ treats a new projection virtual display as a new capture
+        // session, so rebuilding it on every wake is both slower and unreliable.
+        // The normal reader keeps draining frames and drops them while the
+        // dashboard has exclusive output.
+        navigationDashboardActive = true
+        navigationDashboardStatus = "正在启动自绘副屏"
+        forceKeyframe = true
+
+        try {
+            val reader = ImageReader.newInstance(
+                OUTPUT_SIZE,
+                OUTPUT_SIZE,
+                PixelFormat.RGBA_8888,
+                2
+            )
+            navigationDashboardReader = reader
+            reader.setOnImageAvailableListener({ source ->
+                val image = try {
+                    source.acquireLatestImage()
+                } catch (_: Exception) {
+                    null
+                } ?: return@setOnImageAvailableListener
+                processNavigationDashboardImage(image)
+            }, captureHandler)
+
+            val manager =
+                getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val display = manager.createVirtualDisplay(
+                "ESP32Navigation",
+                OUTPUT_SIZE,
+                OUTPUT_SIZE,
+                resources.displayMetrics.densityDpi,
+                reader.surface,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+            ) ?: error("无法创建熄屏导航虚拟屏")
+            navigationDashboardVirtualDisplay = display
+            val presentation = NavigationDashboardPresentation(
+                createDisplayContext(display.display),
+                display.display
+            )
+            navigationDashboardPresentation = presentation
+            presentation.updateNavigation(
+                navigationCoordinator.snapshot(SystemClock.elapsedRealtime())
+            )
+            presentation.updateNotifications(notificationSnapshot())
+            presentation.updateMedia(latestMediaState)
+            presentation.show()
+            MirrorNotificationListenerService.refreshSnapshot()
+            retryHandler.removeCallbacks(navigationDashboardRefresh)
+            retryHandler.post(navigationDashboardRefresh)
+            startNavigationForeground()
+
+            navigationDashboardStatus = "熄屏副屏运行中"
+            status = "手机已熄屏，正在显示自绘副屏"
+
+            // Firmware-side structured navigation rendering must be disabled so
+            // it does not discard the self-rendered video frames.
+            sendNavigation(NavigationUpdate.inactive())
+        } catch (error: Exception) {
+            navigationDashboardActive = false
+            releaseNavigationDashboardResources()
+            status = "熄屏导航启动失败：${error.message ?: error.javaClass.simpleName}"
+            navigationDashboardStatus = "启动失败"
+            Log.e("ESP32Navigation", "failed to create dashboard display", error)
+            if (projection != null) {
+                runCatching { createCaptureSurface() }
+            }
+        }
+    }
+
+    private fun disableNavigationDashboardNow() {
+        if (!navigationDashboardActive) return
+        navigationDashboardActive = false
+        releaseNavigationDashboardResources()
+        if (projection != null) {
+            runCatching {
+                startForegroundMirroring()
+                status = "已恢复普通屏幕传屏"
+            }.onFailure { error ->
+                Log.e("ESP32Navigation", "failed to restore mirror", error)
+                status = "恢复屏幕传屏失败：${error.message ?: error.javaClass.simpleName}"
+            }
+        } else {
+            status = "主屏采集已结束，请重新开始传屏"
+        }
+        navigationDashboardStatus = if (navigationDashboardEnabled) {
+            "亮屏投屏中 · 熄屏后自动切换"
+        } else {
+            "已关闭"
+        }
+        sendNavigation(NavigationUpdate.inactive())
+        forceKeyframe = true
+        scheduleCaptureRestart()
+    }
+
+    private fun releaseNavigationDashboardResources() {
+        retryHandler.removeCallbacks(navigationDashboardRefresh)
+        navigationDashboardPresentation?.let { presentation ->
+            runCatching { presentation.dismiss() }
+        }
+        navigationDashboardPresentation = null
+        navigationDashboardVirtualDisplay?.release()
+        navigationDashboardVirtualDisplay = null
+        navigationDashboardReader?.setOnImageAvailableListener(null, null)
+        navigationDashboardReader?.close()
+        navigationDashboardReader = null
+        navigationFrameBitmap?.recycle()
+        navigationFrameBitmap = null
+        lastNavigationDashboardFrameAt = 0L
+        navigationDashboardActive = false
+    }
+
+    private fun processNavigationDashboardImage(image: Image) {
+        val processStartedAt = SystemClock.elapsedRealtime()
+        var handedOff = false
+        try {
+            if (!navigationDashboardActive) return
+            if (!sending.compareAndSet(false, true)) return
+            if (processStartedAt - lastNavigationDashboardFrameAt < 100L) return
+            lastNavigationDashboardFrameAt = processStartedAt
+            val plane = image.planes.firstOrNull() ?: return
+            if (plane.pixelStride != 4) return
+            val paddedWidth = plane.rowStride / 4
+            val bitmap = navigationFrameBitmap
+                ?.takeIf { it.width == paddedWidth && it.height == image.height }
+                ?: Bitmap.createBitmap(
+                    paddedWidth,
+                    image.height,
+                    Bitmap.Config.ARGB_8888
+                ).also {
+                    navigationFrameBitmap?.recycle()
+                    navigationFrameBitmap = it
+                }
+            plane.buffer.rewind()
+            bitmap.copyPixelsFromBuffer(plane.buffer)
+
+            outputCanvas.drawColor(Color.BLACK)
+            destinationRect.set(0, 0, OUTPUT_SIZE, OUTPUT_SIZE)
+            sourceRect.set(0, 0, image.width, image.height)
+            outputCanvas.drawBitmap(bitmap, sourceRect, destinationRect, paint)
+            encodedViewportVersion = NAVIGATION_DASHBOARD_VIEWPORT_VERSION
+            outputBitmap.getPixels(
+                pixels,
+                0,
+                OUTPUT_SIZE,
+                0,
+                0,
+                OUTPUT_SIZE,
+                OUTPUT_SIZE
+            )
+            encodePixels()
+            handedOff = true
+            processedFrames++
+            totalProcessMs += SystemClock.elapsedRealtime() - processStartedAt
+            sender.execute { sendFrame() }
+        } catch (error: Exception) {
+            status = "熄屏导航画面处理失败：${error.message ?: error.javaClass.simpleName}"
+            Log.e("ESP32Navigation", "dashboard frame failed", error)
+        } finally {
+            if (!handedOff) sending.set(false)
+            image.close()
+        }
+    }
+
     private fun processImage(image: Image) {
         val processStartedAt = SystemClock.elapsedRealtime()
         var handedOff = false
         try {
+            if (navigationDashboardActive) {
+                sending.set(false)
+                return
+            }
             if (navigationModeActive) {
                 val now = SystemClock.elapsedRealtime()
                 val navigationExpired =
@@ -1236,6 +1550,93 @@ class MirrorService : Service() {
         }
     }
 
+    private fun receiveNotificationNavigation(update: NavigationUpdate) {
+        val now = SystemClock.elapsedRealtime()
+        receiveNavigationState(update.toNavigationState(now))
+    }
+
+    private fun receiveNavigationState(state: NavigationState) {
+        val now = SystemClock.elapsedRealtime()
+        val accepted = navigationCoordinator.offer(state, now) ?: return
+        val converted = accepted.toNavigationUpdate(now)
+        latestNavigation = converted
+        lastNavigationUpdateAt = accepted.updatedAtElapsedMs
+        if (navigationDashboardActive) {
+            navigationDashboardStatus = when (accepted.phase) {
+                NavigationPhase.ACTIVE -> accepted.nextRoad
+                    .ifBlank { accepted.currentRoad }
+                    .ifBlank { "导航运行中" }
+                NavigationPhase.CRUISE -> "巡航模式 · " +
+                    accepted.currentRoad.ifBlank { "道路未知" }
+                NavigationPhase.REROUTING -> "路线重新规划中"
+                NavigationPhase.FINISHED -> "导航已结束"
+                NavigationPhase.WAITING -> "等待导航数据"
+            }
+            refreshDashboardPresentation()
+        }
+    }
+
+    private fun receivePhoneNotification(item: PhoneNotificationItem) {
+        synchronized(companionDataLock) {
+            companionNotifications.removeAll { it.key == item.key }
+            companionNotifications.add(0, item)
+            while (companionNotifications.size > 6) {
+                companionNotifications.removeAt(companionNotifications.lastIndex)
+            }
+        }
+        if (navigationDashboardActive) {
+            navigationDashboardStatus = "通知已同步 · ${item.appName}"
+            Log.i(
+                "ESP32Companion",
+                "notification app=${item.packageName} title=${item.title}"
+            )
+            refreshDashboardPresentation()
+        }
+    }
+
+    private fun receivePhoneNotificationRemoval(key: String) {
+        val changed = synchronized(companionDataLock) {
+            companionNotifications.removeAll { it.key == key }
+        }
+        if (changed && navigationDashboardActive) {
+            refreshDashboardPresentation()
+        }
+    }
+
+    private fun receiveMediaState(state: PhoneMediaState) {
+        latestMediaState = state
+        if (navigationDashboardActive) {
+            navigationDashboardStatus = if (state.active) {
+                "${state.title} · ${if (state.playing) "播放中" else "已暂停"}"
+            } else {
+                "等待媒体播放"
+            }
+            Log.i(
+                "ESP32Companion",
+                "media active=${state.active} playing=${state.playing} title=${state.title}"
+            )
+            refreshDashboardPresentation()
+        }
+    }
+
+    private fun notificationSnapshot(): List<PhoneNotificationItem> =
+        synchronized(companionDataLock) {
+            companionNotifications.toList()
+        }
+
+    private fun refreshDashboardPresentation() {
+        val notifications = notificationSnapshot()
+        val media = latestMediaState
+        retryHandler.post {
+            navigationDashboardPresentation?.updateNavigation(
+                navigationCoordinator.snapshot(SystemClock.elapsedRealtime())
+            )
+            navigationDashboardPresentation?.updateNotifications(notifications)
+            navigationDashboardPresentation?.updateMedia(media)
+        }
+        forceKeyframe = true
+    }
+
     private fun sendNavigation(update: NavigationUpdate, manual: Boolean = false) {
         synchronized(navigationLock) {
             val socket = navigationSocket ?: return
@@ -1536,6 +1937,13 @@ class MirrorService : Service() {
             return
         }
         val args = FloatArray(5) { buffer.float }
+        if (navigationDashboardActive &&
+            (type == CONTROL_TAP || type == CONTROL_SWIPE ||
+                type == CONTROL_LONG_PRESS)
+        ) {
+            handleDashboardControl(type, args)
+            return
+        }
 
         when (type) {
             CONTROL_PAN -> {
@@ -1601,6 +2009,53 @@ class MirrorService : Service() {
                 if (sending.compareAndSet(false, true)) {
                     status = "检测到缺块，正在修复画面"
                     sender.execute { sendFrame() }
+                }
+            }
+        }
+    }
+
+    private fun handleDashboardControl(type: Int, args: FloatArray) {
+        val presentation = navigationDashboardPresentation ?: return
+        when (type) {
+            CONTROL_SWIPE -> {
+                val dx = args[2] - args[0]
+                if (dx > 18f) {
+                    presentation.previousPage()
+                } else if (dx < -18f) {
+                    presentation.nextPage()
+                } else {
+                    return
+                }
+                Log.i("ESP32Companion", "dashboard page=${presentation.currentPage}")
+                vibrateModeSwitch()
+                forceKeyframe = true
+            }
+            CONTROL_TAP -> {
+                if (presentation.currentPage == CompanionPage.MEDIA) {
+                    val action =
+                        CompanionDashboardControlGeometry.mediaControlAt(
+                            args[0],
+                            args[1]
+                        )
+                    val handled = when (action) {
+                        CompanionMediaControl.PREVIOUS ->
+                            MirrorNotificationListenerService.skipMediaPrevious()
+                        CompanionMediaControl.PLAY_PAUSE ->
+                            MirrorNotificationListenerService.toggleMediaPlayback()
+                        CompanionMediaControl.NEXT ->
+                            MirrorNotificationListenerService.skipMediaNext()
+                        CompanionMediaControl.NONE -> false
+                    }
+                    if (handled) {
+                        vibrateModeSwitch()
+                    }
+                }
+            }
+            CONTROL_LONG_PRESS -> {
+                if (presentation.currentPage == CompanionPage.MEDIA) {
+                    if (MirrorNotificationListenerService.skipMediaNext()) {
+                        vibrateModeSwitch()
+                    }
                 }
             }
         }
@@ -1715,6 +2170,28 @@ class MirrorService : Service() {
     }
 
     private fun startForegroundMirroring() {
+        startForegroundWith(
+            "Streaming to $host:$port",
+            streamingForegroundType()
+        )
+    }
+
+    private fun startNavigationForeground() {
+        startForegroundWith(
+            "熄屏导航副屏运行中",
+            streamingForegroundType()
+        )
+    }
+
+    private fun streamingForegroundType(): Int =
+        if (Build.VERSION.SDK_INT >= 29) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+
+    private fun startForegroundWith(text: String, foregroundType: Int) {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
@@ -1743,7 +2220,7 @@ class MirrorService : Service() {
             else @Suppress("DEPRECATION") Notification.Builder(this)
         val notification = builder
             .setContentTitle("moto助手")
-            .setContentText("Streaming to $host:$port")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_share)
             .setContentIntent(openIntent)
             .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
@@ -1751,11 +2228,7 @@ class MirrorService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
+            startForeground(NOTIFICATION_ID, notification, foregroundType)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -1764,6 +2237,11 @@ class MirrorService : Service() {
     override fun onDestroy() {
         val wasRunning = running
         running = false
+        navigationDashboardEnabled = false
+        amapBroadcastProvider?.stop()
+        amapBroadcastProvider = null
+        releaseNavigationDashboardResources()
+        navigationDashboardStatus = "未启用"
         if (navigationModeActive) {
             sendNavigation(NavigationUpdate.inactive())
         }
@@ -1773,6 +2251,10 @@ class MirrorService : Service() {
         retryHandler.removeCallbacks(connectRetry)
         try {
             displayManager?.unregisterDisplayListener(displayListener)
+            if (screenStateReceiverRegistered) {
+                unregisterReceiver(screenStateReceiver)
+                screenStateReceiverRegistered = false
+            }
             virtualDisplay?.release()
             imageReader?.close()
             projectionCallback?.let { projection?.unregisterCallback(it) }
@@ -1801,5 +2283,33 @@ class MirrorService : Service() {
             activeService = null
         }
         super.onDestroy()
+    }
+
+    override fun dump(
+        fd: FileDescriptor,
+        writer: PrintWriter,
+        args: Array<out String>?
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        val navigation = navigationCoordinator.snapshot(now)
+        writer.println(
+            "navigation.active=${navigation.active && !navigation.isStale(now)} " +
+                "source=${navigation.source} phase=${navigation.phase} " +
+                "maneuver=${navigation.maneuver} " +
+                "nextDistance=${navigation.maneuverDistanceMeters} " +
+                "remainingDistance=${navigation.remainingDistanceMeters} " +
+                "remainingSeconds=${navigation.remainingDurationSeconds} " +
+                "speed=${navigation.currentSpeedKph} " +
+                "road=${navigation.currentRoad} nextRoad=${navigation.nextRoad} " +
+                "updatedAt=${navigation.updatedAtElapsedMs} now=$now " +
+                "stale=${navigation.isStale(now)}"
+        )
+        writer.println(
+            "dashboard.active=$navigationDashboardActive " +
+                "dashboard.enabled=$navigationDashboardEnabled " +
+                "dashboard.status=$navigationDashboardStatus"
+        )
+        writer.println(MirrorNotificationListenerService.diagnostics())
+        super.dump(fd, writer, args)
     }
 }

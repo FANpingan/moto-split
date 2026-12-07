@@ -22,6 +22,8 @@ data class NavigationUpdate(
         const val DIRECTION_SLIGHT_RIGHT = 5
         const val DIRECTION_UTURN = 6
         const val DIRECTION_ARRIVE = 7
+        const val DIRECTION_MERGE = 8
+        const val DIRECTION_EXIT = 9
         const val LIGHT_NONE = 0
         const val LIGHT_RED = 1
         const val LIGHT_GREEN = 2
@@ -35,6 +37,9 @@ data class NavigationUpdate(
             """(?:预计|到达|ETA)?\s*([01]?\d|2[0-3])[:：]([0-5]\d)"""
         )
         private val roadPattern = Regex("""[A-Za-z][A-Za-z0-9 ._-]{2,28}""")
+        private val chineseRoadPattern = Regex(
+            """[\p{IsHan}A-Za-z0-9·（）()\-]{2,24}(?:快速路|大道|高速|公路|隧道|桥|路|街|巷|线)"""
+        )
         private val countdownPattern = Regex(
             """(?<!\d)(\d{1,3})\s*(?:秒|s|S)(?!\w)"""
         )
@@ -47,17 +52,6 @@ data class NavigationUpdate(
             etaMinutes = 0,
             arrived = false,
             road = ""
-        )
-
-        fun test() = NavigationUpdate(
-            active = true,
-            direction = DIRECTION_LEFT,
-            distanceMeters = 350,
-            etaMinutes = 18,
-            arrived = false,
-            road = "TEST ROAD",
-            lightSeconds = 18,
-            lightState = LIGHT_RED
         )
 
         fun parse(text: String, lightContext: String = ""): NavigationUpdate {
@@ -110,8 +104,13 @@ data class NavigationUpdate(
                         ((target - current + 24 * 60) % (24 * 60))
                     } ?: 0
 
-            val road = roadPattern.findAll(normalized)
-                .map { it.value.trim() }
+            val road = (
+                chineseRoadPattern.findAll(normalized).map {
+                    normalizeRoadCandidate(it.value)
+                } +
+                    roadPattern.findAll(normalized).map { it.value.trim() }
+                )
+                .distinct()
                 .filter { it.length >= 3 }
                 .take(2)
                 .joinToString(" / ")
@@ -134,6 +133,17 @@ data class NavigationUpdate(
                 lightSeconds = light.first,
                 lightState = light.second
             )
+        }
+
+        private fun normalizeRoadCandidate(value: String): String {
+            val trimmed = value.trim()
+            for (marker in listOf("进入", "驶入", "转入", "沿")) {
+                val index = trimmed.lastIndexOf(marker)
+                if (index >= 0 && index + marker.length < trimmed.length) {
+                    return trimmed.substring(index + marker.length).trim()
+                }
+            }
+            return trimmed
         }
 
         private fun parseTrafficLight(

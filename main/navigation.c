@@ -20,9 +20,11 @@
 #define NAVIGATION_PROTOCOL_VERSION_LEGACY 1
 #define NAVIGATION_FLAG_ACTIVE 0x01
 #define NAVIGATION_FLAG_ARRIVED 0x02
+#define NAVIGATION_ACTIVE_TIMEOUT_MS 12000
 
 static const char *TAG = "navigation";
 static volatile bool s_active;
+static volatile TickType_t s_last_packet_ticks;
 static uint32_t s_last_sequence;
 static bool s_have_sequence;
 typedef struct {
@@ -94,6 +96,15 @@ static void navigation_task(void *argument)
         int received = recvfrom(socket_fd, packet, sizeof(packet), 0,
                                 NULL, NULL);
         if (received != NAVIGATION_PACKET_SIZE) {
+            if (s_active &&
+                (TickType_t)(xTaskGetTickCount() - s_last_packet_ticks) >
+                    pdMS_TO_TICKS(NAVIGATION_ACTIVE_TIMEOUT_MS)) {
+                s_active = false;
+                s_view.light_seconds = 0;
+                s_view.light_state = NAVIGATION_LIGHT_NONE;
+                ESP_LOGI(TAG,
+                         "navigation input timed out; video rendering resumed");
+            }
             if (s_active && s_view.light_seconds > 0) {
                 int64_t now_us = esp_timer_get_time();
                 int64_t elapsed_seconds =
@@ -130,6 +141,7 @@ static void navigation_task(void *argument)
         }
         s_last_sequence = sequence;
         s_have_sequence = true;
+        s_last_packet_ticks = xTaskGetTickCount();
 
         bool active = (flags & NAVIGATION_FLAG_ACTIVE) != 0;
         s_active = active;
@@ -173,5 +185,9 @@ void navigation_init(void)
 
 bool navigation_is_active(void)
 {
-    return s_active;
+    if (!s_active) {
+        return false;
+    }
+    return (TickType_t)(xTaskGetTickCount() - s_last_packet_ticks) <=
+           pdMS_TO_TICKS(NAVIGATION_ACTIVE_TIMEOUT_MS);
 }
