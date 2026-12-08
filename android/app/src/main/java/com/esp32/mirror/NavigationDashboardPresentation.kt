@@ -426,10 +426,10 @@ private class CompanionDashboardView(context: Context) : View(context) {
                 cardLeft + cardWidth / 2f,
                 centerY,
                 lane.directions,
-                if (lane.recommended) {
-                    Color.rgb(64, 237, 141)
-                } else {
-                    Color.rgb(166, 175, 191)
+                when {
+                    lane.recommended -> Color.rgb(64, 237, 141)
+                    lane.available -> Color.rgb(45, 194, 112)
+                    else -> Color.rgb(238, 242, 247)
                 },
                 scale
             )

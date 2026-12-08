@@ -2436,6 +2436,14 @@ class MirrorService : Service() {
                 "dashboard.forced=$navigationDashboardForced " +
                 "dashboard.status=$navigationDashboardStatus"
         )
+        navigation.laneGuidance.firstOrNull()?.let { lane ->
+            writer.println(
+                "lanes.count=${lane.laneDirections.size} " +
+                    "lanes.directions=${lane.laneDirections} " +
+                    "lanes.recommended=${lane.recommendedIndices} " +
+                    "lanes.raw=${lane.rawText}"
+            )
+        }
         writer.println(MirrorNotificationListenerService.diagnostics())
         super.dump(fd, writer, args)
     }

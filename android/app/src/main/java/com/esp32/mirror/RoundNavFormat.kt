@@ -74,6 +74,33 @@ internal object RoundNavFormat {
         }
     }
 
+    fun laneGuidance(guidance: LaneGuidance): String {
+        val lanes = guidance.laneDirections.ifEmpty {
+            guidance.directions.map { listOf(it) }
+        }
+        if (lanes.isEmpty()) return "--"
+        return lanes.mapIndexed { index, directions ->
+            val text = directions
+                .filter { it != NavigationUpdate.DIRECTION_UNKNOWN }
+                .distinct()
+                .joinToString("") { laneDirectionSymbol(it) }
+                .ifEmpty { "·" }
+            if (index in guidance.recommendedIndices) "【$text】" else text
+        }.joinToString("  ")
+    }
+
+    private fun laneDirectionSymbol(direction: Int): String = when (direction) {
+        NavigationUpdate.DIRECTION_STRAIGHT -> "↑"
+        NavigationUpdate.DIRECTION_LEFT -> "←"
+        NavigationUpdate.DIRECTION_RIGHT -> "→"
+        NavigationUpdate.DIRECTION_SLIGHT_LEFT -> "↖"
+        NavigationUpdate.DIRECTION_SLIGHT_RIGHT -> "↗"
+        NavigationUpdate.DIRECTION_UTURN -> "↶"
+        NavigationUpdate.DIRECTION_MERGE -> "⤴"
+        NavigationUpdate.DIRECTION_EXIT -> "↗"
+        else -> ""
+    }
+
     fun roadName(value: String?): String {
         val normalized = value.orEmpty().trim()
         if (normalized.isEmpty()) return "未知道路"

@@ -93,7 +93,7 @@ data class NavigationState(
             "${it.directions.joinToString(",")}:${it.selectedIndex}:" +
                 "${it.laneDirections.joinToString(";") { lane -> "[" +
                     lane.joinToString(",") + "]" }}:" +
-                "${it.recommendedIndices.joinToString(",")}:${it.rawText}"
+                it.recommendedIndices.joinToString(",")
         }).append('|')
         append(trafficLight?.color).append('|')
         append(trafficLight?.direction).append('|')

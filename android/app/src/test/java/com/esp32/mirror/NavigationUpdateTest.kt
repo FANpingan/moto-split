@@ -65,4 +65,38 @@ class NavigationUpdateTest {
         assertEquals(300, update.distanceMeters)
         assertEquals(NavigationUpdate.LIGHT_GREEN, update.lightState)
     }
+
+    @Test
+    fun rawLaneDiagnosticsDoNotChangeVisualContentSignature() {
+        val state = NavigationState(
+            active = true,
+            phase = NavigationPhase.ACTIVE,
+            maneuver = NavigationUpdate.DIRECTION_RIGHT,
+            nextRoad = "金龙大街",
+            laneGuidance = listOf(
+                LaneGuidance(
+                    directions = listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                    laneDirections = listOf(
+                        listOf(NavigationUpdate.DIRECTION_STRAIGHT)
+                    ),
+                    rawText = "laneCount=1 backLane=[0]"
+                )
+            ),
+            source = NavigationSource.AMAP_LINK,
+            updatedAtElapsedMs = 1_000L,
+            dataValid = true
+        )
+        val sameVisualState = state.copy(
+            laneGuidance = listOf(
+                state.laneGuidance.single().copy(
+                    rawText = "laneCount=1 backLane=[0] frontLane=[255]"
+                )
+            )
+        )
+
+        assertEquals(
+            state.contentSignature(),
+            sameVisualState.contentSignature()
+        )
+    }
 }

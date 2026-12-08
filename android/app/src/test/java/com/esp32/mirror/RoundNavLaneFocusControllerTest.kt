@@ -190,6 +190,25 @@ class RoundNavLaneFocusControllerTest {
         assertFalse(controller.active)
     }
 
+    @Test
+    fun marksUnavailableAvailableAndRecommendedLanes() {
+        val controller = RoundNavLaneFocusController()
+        val state = laneState(
+            listOf(
+                listOf(NavigationUpdate.DIRECTION_LEFT),
+                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                listOf(NavigationUpdate.DIRECTION_RIGHT)
+            ),
+            listOf(1)
+        ).copy(maneuver = NavigationUpdate.DIRECTION_STRAIGHT)
+
+        assertTrue(controller.update(state, 1_000L))
+        assertFalse(controller.lanes[0].available)
+        assertTrue(controller.lanes[1].available)
+        assertTrue(controller.lanes[1].recommended)
+        assertFalse(controller.lanes[2].available)
+    }
+
     private fun laneState(
         directions: List<List<Int>>,
         recommended: List<Int>

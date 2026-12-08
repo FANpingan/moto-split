@@ -155,7 +155,12 @@ object AmapLinkFrameParser {
                     laneDirections = laneDirections,
                     selectedIndex = selectedIndex,
                     recommendedIndices = recommendedIndices,
-                    rawText = "LinkSDK laneCount=${value.laneCount}"
+                    rawText = buildString {
+                        append("laneCount=").append(value.laneCount)
+                        append(" backLane=").append(value.backLane)
+                        append(" frontLane=").append(value.frontLane)
+                        append(" optimalLane=").append(value.optimalLane)
+                    }
                 )
             ),
             source = NavigationSource.AMAP_LINK,

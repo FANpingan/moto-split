@@ -1,4 +1,4 @@
-# moto助手 v1.48.0 / v1.48.1 / v1.48.2 / v1.48.3 交接记录
+# moto助手 v1.48.0 至 v1.48.5 交接记录
 
 更新日期：2026-12-08
 
@@ -34,6 +34,20 @@
 “左转+直行 / 直行 / 直行 / 右转”。修正前 App 显示为
 “左转 / 空白 / 空白 / 右转”。其他未验证组合继续留空，不猜测。
 
+`v1.48.4` 将导航监看页的车道结果改为按车道分组显示，例如
+`←↑  【↑】  ·  →`；推荐车道使用【】标识。原始 LinkSDK 数组会写入服务和
+导航状态诊断信息，但不再参与视觉内容签名，避免同一条车道因诊断字段变化被
+重复判定为画面变化。
+
+`v1.48.5` 按高德车道栏的三级语义重新着色：
+
+- 灰色、不可走：改为普通白色箭头。
+- 白色、可走：改为绿色箭头。
+- 蓝/绿高亮、推荐：保留绿色卡片、绿色边框和亮绿色箭头。
+
+可走状态由车道方向是否匹配当前 `maneuver` 计算；`optimalLane` 仍只负责推荐
+车道。两者分开处理，避免把能走但未推荐的普通车道误画成高亮。
+
 ## 重要行为
 
 - Android 的屏幕录制授权是系统安全流程，App 只能自动弹出授权框，不能替用户绕过。
@@ -46,12 +60,12 @@
 
 ## 构建与验证
 
-- Android：`1.48.3`，versionCode 62。
-- Android 单元测试：71，0 failures，0 errors。
+- Android：`1.48.5`，versionCode 64。
+- Android 单元测试：74，0 failures，0 errors。
 - Android Lint：0 errors，28 个既有样式/本地化警告。
-- APK：`moto-assistant-debug.apk`，1,369,195 bytes。
+- APK：`moto-assistant-debug.apk`，1,591,764 bytes。
 - APK SHA-256：
-  `1C088D18ADC3E47F9E5F8C614A7FB741F1CFFEE4512EF0262742D9C627EDF634`
+  `6AE68C0DAB20F71EFB9205B16555CEBAC3A12C142A5F85FCC65109EE830CCD24`
 - 已在 HONOR PPG-AN00（Android 17）覆盖安装并启动。
 - 冷启动确认自动出现系统录屏授权框；授权后 `MirrorService` 与
   `NavigationCaptureService` 同时作为前台服务运行。

@@ -52,6 +52,27 @@ class RoundNavFormatTest {
     }
 
     @Test
+    fun formatsLaneGroupsAndMarksRecommendedLanes() {
+        val guidance = LaneGuidance(
+            laneDirections = listOf(
+                listOf(
+                    NavigationUpdate.DIRECTION_LEFT,
+                    NavigationUpdate.DIRECTION_STRAIGHT
+                ),
+                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                emptyList(),
+                listOf(NavigationUpdate.DIRECTION_RIGHT)
+            ),
+            recommendedIndices = listOf(1)
+        )
+
+        assertEquals(
+            "←↑  【↑】  ·  →",
+            RoundNavFormat.laneGuidance(guidance)
+        )
+    }
+
+    @Test
     fun truncatesLongRoadNamesWithoutBreakingSurrogatePairs() {
         assertEquals("广顺北大街", RoundNavFormat.roadName("广顺北大街"))
         assertEquals(

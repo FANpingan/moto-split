@@ -672,6 +672,8 @@ class MainActivity : Activity() {
         monitorRemaining = statusRow(fields, "剩余里程 / 时间", "--")
         monitorEta = statusRow(fields, "ETA / 速度", "--")
         monitorLane = statusRow(fields, "车道", "--")
+        monitorLane.maxLines = 2
+        monitorLane.textSize = 11.5f
         monitorLight = statusRow(fields, "红绿灯", "--")
         content.addView(fields, cardParams())
 
@@ -1418,10 +1420,9 @@ class MainActivity : Activity() {
         state: NavigationState,
         event: NavigationMonitorEvent?
     ): String {
-        val fromState = state.laneGuidance
-            .flatMap { it.directions }
-            .joinToString(" ") { laneDirectionLabel(it) }
-        if (fromState.isNotBlank()) return fromState
+        val fromState = state.laneGuidance.firstOrNull()
+            ?.let(RoundNavFormat::laneGuidance)
+        if (!fromState.isNullOrBlank()) return fromState
         val keyed = event?.fields
             ?.filter {
                 it.key.contains("lane", true) || it.key.contains("车道")
@@ -1436,16 +1437,6 @@ class MainActivity : Activity() {
             ?.take(48)
             ?.ifBlank { null }
             ?: "--"
-    }
-
-    private fun laneDirectionLabel(direction: Int): String = when (direction) {
-        2 -> "←"
-        3 -> "→"
-        4 -> "↖"
-        5 -> "↗"
-        8 -> "↶"
-        9 -> "↑"
-        else -> "·"
     }
 
     private fun formatTrafficLight(

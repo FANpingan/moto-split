@@ -2,7 +2,8 @@ package com.esp32.mirror
 
 data class RoundNavLaneCard(
     val directions: List<Int>,
-    val recommended: Boolean
+    val recommended: Boolean,
+    val available: Boolean = directions.isNotEmpty()
 )
 
 class RoundNavLaneFocusController(
@@ -141,12 +142,43 @@ class RoundNavLaneFocusController(
             stepKey = stepKey,
             recommendationKey = recommendationKey,
             lanes = normalizedDirections.mapIndexed { index, directions ->
+                val isRecommended = index in recommended
                 RoundNavLaneCard(
                     directions = directions,
-                    recommended = index in recommended
+                    recommended = isRecommended,
+                    available = isRecommended ||
+                        laneMatchesManeuver(state.maneuver, directions)
                 )
             }
         )
+    }
+
+    private fun laneMatchesManeuver(
+        maneuver: Int,
+        directions: List<Int>
+    ): Boolean {
+        if (directions.isEmpty()) return false
+        return when (maneuver) {
+            NavigationUpdate.DIRECTION_STRAIGHT ->
+                NavigationUpdate.DIRECTION_STRAIGHT in directions
+            NavigationUpdate.DIRECTION_LEFT,
+            NavigationUpdate.DIRECTION_SLIGHT_LEFT ->
+                NavigationUpdate.DIRECTION_LEFT in directions ||
+                    NavigationUpdate.DIRECTION_SLIGHT_LEFT in directions
+            NavigationUpdate.DIRECTION_RIGHT,
+            NavigationUpdate.DIRECTION_SLIGHT_RIGHT,
+            NavigationUpdate.DIRECTION_EXIT ->
+                NavigationUpdate.DIRECTION_RIGHT in directions ||
+                    NavigationUpdate.DIRECTION_SLIGHT_RIGHT in directions ||
+                    NavigationUpdate.DIRECTION_EXIT in directions
+            NavigationUpdate.DIRECTION_UTURN ->
+                NavigationUpdate.DIRECTION_UTURN in directions
+            NavigationUpdate.DIRECTION_MERGE ->
+                NavigationUpdate.DIRECTION_MERGE in directions ||
+                    NavigationUpdate.DIRECTION_STRAIGHT in directions
+            NavigationUpdate.DIRECTION_ARRIVE -> true
+            else -> false
+        }
     }
 
     private data class Candidate(
