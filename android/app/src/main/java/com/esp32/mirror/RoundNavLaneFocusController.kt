@@ -122,7 +122,7 @@ class RoundNavLaneFocusController(
             directions
                 .filter { it != NavigationUpdate.DIRECTION_UNKNOWN }
                 .distinct()
-                .sorted()
+                .sortedBy(::laneDirectionOrder)
         }
         if (normalizedDirections.all { it.isEmpty() }) return null
 
@@ -197,6 +197,19 @@ class RoundNavLaneFocusController(
                 direction == NavigationUpdate.DIRECTION_STRAIGHT
             else -> false
         }
+    }
+
+    private fun laneDirectionOrder(direction: Int): Int = when (direction) {
+        NavigationUpdate.DIRECTION_SLIGHT_LEFT,
+        NavigationUpdate.DIRECTION_LEFT -> 0
+        NavigationUpdate.DIRECTION_UTURN -> 1
+        NavigationUpdate.DIRECTION_STRAIGHT -> 2
+        NavigationUpdate.DIRECTION_MERGE -> 3
+        NavigationUpdate.DIRECTION_RIGHT,
+        NavigationUpdate.DIRECTION_SLIGHT_RIGHT,
+        NavigationUpdate.DIRECTION_EXIT -> 4
+        NavigationUpdate.DIRECTION_UTURN_RIGHT -> 5
+        else -> 6
     }
 
     private data class Candidate(

@@ -125,8 +125,8 @@ class AmapLinkFrameParserTest {
             ),
             lane.laneDirections
         )
-        assertEquals(listOf(1, 2), lane.recommendedIndices)
-        assertEquals(1, lane.selectedIndex)
+        assertEquals(listOf(0, 1), lane.recommendedIndices)
+        assertEquals(0, lane.selectedIndex)
     }
 
     @Test
@@ -156,10 +156,7 @@ class AmapLinkFrameParserTest {
             ),
             state.laneGuidance.single().laneDirections
         )
-        assertEquals(
-            listOf(0, 1, 2),
-            state.laneGuidance.single().recommendedIndices
-        )
+        assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
     }
 
     @Test
@@ -186,10 +183,7 @@ class AmapLinkFrameParserTest {
             ),
             state.laneGuidance.single().laneDirections
         )
-        assertEquals(
-            listOf(1, 2),
-            state.laneGuidance.single().recommendedIndices
-        )
+        assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
     }
 
     @Test
@@ -229,6 +223,24 @@ class AmapLinkFrameParserTest {
             ),
             state.laneGuidance.single().laneDirections
         )
+    }
+
+    @Test
+    fun frontLaneDoesNotRecommendEveryAvailableLane() {
+        val state = AmapLinkFrameParser.stateForLanes(
+            AmapLinkLaneInfo(
+                laneCount = 3,
+                backLane = listOf(9, 0, 0),
+                backLaneType = listOf(0, 0, 0),
+                frontLane = listOf(0, 0, 0),
+                frontLaneType = listOf(0, 0, 0),
+                optimalLane = listOf(255, 255, 255)
+            ),
+            NavigationState(),
+            5_000L
+        )
+
+        assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
     }
 
     @Test

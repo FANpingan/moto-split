@@ -514,6 +514,18 @@ private class CompanionDashboardView(context: Context) : View(context) {
             )
             return
         }
+        val componentScale = when (lane.directions.size) {
+            1 -> scale
+            2 -> scale * 0.82f
+            else -> scale * 0.66f
+        }
+        val spacing = when (lane.directions.size) {
+            1 -> 0f
+            2 -> 10f * componentScale
+            else -> 8f * componentScale
+        }
+        val startOffset =
+            -spacing * (lane.directions.size - 1) / 2f
         lane.directions.forEachIndexed { index, direction ->
             val available =
                 lane.directionAvailability.getOrNull(index) == true
@@ -524,11 +536,11 @@ private class CompanionDashboardView(context: Context) : View(context) {
             }
             drawMiniLaneDirection(
                 canvas,
-                centerX,
+                centerX + startOffset + index * spacing,
                 centerY,
                 direction,
                 color,
-                scale
+                componentScale
             )
         }
     }

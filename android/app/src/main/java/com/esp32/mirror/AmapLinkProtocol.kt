@@ -139,10 +139,10 @@ object AmapLinkFrameParser {
                 .distinct()
                 .toList()
         }
-        val recommendedIndices = value.frontLane
+        val recommendedIndices = value.optimalLane
             .take(laneCount)
-            .mapIndexedNotNull { index, marker ->
-                index.takeIf { marker in 0..12 }
+            .mapIndexedNotNull { index, recommendation ->
+                index.takeIf { recommendation != 255 }
             }
         val selectedIndex = recommendedIndices.firstOrNull() ?: -1
         return current.copy(
