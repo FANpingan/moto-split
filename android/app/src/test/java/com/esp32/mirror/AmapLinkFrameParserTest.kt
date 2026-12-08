@@ -120,14 +120,13 @@ class AmapLinkFrameParserTest {
                     NavigationUpdate.DIRECTION_STRAIGHT
                 ),
                 listOf(
-                    NavigationUpdate.DIRECTION_STRAIGHT,
-                    NavigationUpdate.DIRECTION_RIGHT
+                    NavigationUpdate.DIRECTION_STRAIGHT
                 )
             ),
             lane.laneDirections
         )
-        assertEquals(listOf(0, 1), lane.recommendedIndices)
-        assertEquals(0, lane.selectedIndex)
+        assertEquals(listOf(1, 2), lane.recommendedIndices)
+        assertEquals(1, lane.selectedIndex)
     }
 
     @Test
@@ -157,6 +156,10 @@ class AmapLinkFrameParserTest {
             ),
             state.laneGuidance.single().laneDirections
         )
+        assertEquals(
+            listOf(0, 1, 2),
+            state.laneGuidance.single().recommendedIndices
+        )
     }
 
     @Test
@@ -180,6 +183,49 @@ class AmapLinkFrameParserTest {
                 listOf(NavigationUpdate.DIRECTION_STRAIGHT),
                 listOf(NavigationUpdate.DIRECTION_STRAIGHT),
                 listOf(NavigationUpdate.DIRECTION_RIGHT)
+            ),
+            state.laneGuidance.single().laneDirections
+        )
+        assertEquals(
+            listOf(1, 2),
+            state.laneGuidance.single().recommendedIndices
+        )
+    }
+
+    @Test
+    fun mapsStraightRightAndRightUturnLaneCombinations() {
+        val state = AmapLinkFrameParser.stateForLanes(
+            AmapLinkLaneInfo(
+                laneCount = 4,
+                backLane = listOf(4, 9, 12, 16),
+                backLaneType = listOf(0, 0, 0, 0),
+                frontLane = listOf(255, 255, 255, 255),
+                frontLaneType = listOf(255, 255, 255, 255),
+                optimalLane = listOf(255, 255, 255, 255)
+            ),
+            NavigationState(),
+            5_000L
+        )
+
+        assertEquals(
+            listOf(
+                listOf(
+                    NavigationUpdate.DIRECTION_STRAIGHT,
+                    NavigationUpdate.DIRECTION_RIGHT
+                ),
+                listOf(
+                    NavigationUpdate.DIRECTION_STRAIGHT,
+                    NavigationUpdate.DIRECTION_UTURN
+                ),
+                listOf(
+                    NavigationUpdate.DIRECTION_RIGHT,
+                    NavigationUpdate.DIRECTION_UTURN_RIGHT
+                ),
+                listOf(
+                    NavigationUpdate.DIRECTION_LEFT,
+                    NavigationUpdate.DIRECTION_UTURN,
+                    NavigationUpdate.DIRECTION_STRAIGHT
+                )
             ),
             state.laneGuidance.single().laneDirections
         )

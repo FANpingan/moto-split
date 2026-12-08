@@ -209,6 +209,42 @@ class RoundNavLaneFocusControllerTest {
         assertFalse(controller.lanes[2].available)
     }
 
+    @Test
+    fun colorsEachDirectionInACompositeLaneSeparately() {
+        val controller = RoundNavLaneFocusController()
+        val straightAndRight = laneState(
+            listOf(
+                listOf(
+                    NavigationUpdate.DIRECTION_STRAIGHT,
+                    NavigationUpdate.DIRECTION_RIGHT
+                )
+            ),
+            emptyList()
+        ).copy(maneuver = NavigationUpdate.DIRECTION_STRAIGHT)
+
+        assertTrue(controller.update(straightAndRight, 1_000L))
+        assertEquals(
+            listOf(true, false),
+            controller.lanes.single().directionAvailability
+        )
+    }
+
+    @Test
+    fun slightTurnKeepsStraightThroughLaneAvailable() {
+        val controller = RoundNavLaneFocusController()
+        val state = laneState(
+            listOf(
+                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                listOf(NavigationUpdate.DIRECTION_RIGHT)
+            ),
+            emptyList()
+        ).copy(maneuver = NavigationUpdate.DIRECTION_SLIGHT_RIGHT)
+
+        assertTrue(controller.update(state, 1_000L))
+        assertTrue(controller.lanes[0].available)
+        assertTrue(controller.lanes[1].available)
+    }
+
     private fun laneState(
         directions: List<List<Int>>,
         recommended: List<Int>

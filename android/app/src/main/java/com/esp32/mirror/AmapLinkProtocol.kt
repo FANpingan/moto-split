@@ -133,19 +133,16 @@ object AmapLinkFrameParser {
         }
         val laneCount = value.laneCount.coerceAtMost(16)
         val laneDirections = (0 until laneCount).map { index ->
-            sequenceOf(
-                value.backLane.getOrNull(index),
-                value.frontLane.getOrNull(index)
-            )
-                .filterNotNull()
-                .flatMap(::mapLaneDirectionCodes)
+            value.backLane.getOrNull(index)
+                ?.let(::mapLaneDirectionCodes)
+                .orEmpty()
                 .distinct()
                 .toList()
         }
-        val recommendedIndices = value.optimalLane
+        val recommendedIndices = value.frontLane
             .take(laneCount)
-            .mapIndexedNotNull { index, recommendation ->
-                index.takeIf { recommendation != 255 }
+            .mapIndexedNotNull { index, marker ->
+                index.takeIf { marker in 0..12 }
             }
         val selectedIndex = recommendedIndices.firstOrNull() ?: -1
         return current.copy(
@@ -253,13 +250,49 @@ object AmapLinkFrameParser {
     private fun mapLaneDirectionCodes(code: Int): List<Int> = when (code) {
         0 -> listOf(NavigationUpdate.DIRECTION_STRAIGHT)
         1 -> listOf(NavigationUpdate.DIRECTION_LEFT)
-        2, 9 -> listOf(
+        2 -> listOf(
             NavigationUpdate.DIRECTION_LEFT,
             NavigationUpdate.DIRECTION_STRAIGHT
         )
         3 -> listOf(NavigationUpdate.DIRECTION_RIGHT)
+        4 -> listOf(
+            NavigationUpdate.DIRECTION_STRAIGHT,
+            NavigationUpdate.DIRECTION_RIGHT
+        )
         5 -> listOf(NavigationUpdate.DIRECTION_UTURN)
+        6 -> listOf(
+            NavigationUpdate.DIRECTION_LEFT,
+            NavigationUpdate.DIRECTION_RIGHT
+        )
+        7 -> listOf(
+            NavigationUpdate.DIRECTION_LEFT,
+            NavigationUpdate.DIRECTION_RIGHT,
+            NavigationUpdate.DIRECTION_STRAIGHT
+        )
+        8 -> listOf(NavigationUpdate.DIRECTION_UTURN)
+        9 -> listOf(
+            NavigationUpdate.DIRECTION_STRAIGHT,
+            NavigationUpdate.DIRECTION_UTURN
+        )
+        10 -> listOf(
+            NavigationUpdate.DIRECTION_STRAIGHT,
+            NavigationUpdate.DIRECTION_UTURN
+        )
+        11 -> listOf(
+            NavigationUpdate.DIRECTION_LEFT,
+            NavigationUpdate.DIRECTION_UTURN
+        )
+        12 -> listOf(
+            NavigationUpdate.DIRECTION_RIGHT,
+            NavigationUpdate.DIRECTION_UTURN_RIGHT
+        )
+        16 -> listOf(
+            NavigationUpdate.DIRECTION_LEFT,
+            NavigationUpdate.DIRECTION_UTURN,
+            NavigationUpdate.DIRECTION_STRAIGHT
+        )
         17 -> listOf(NavigationUpdate.DIRECTION_RIGHT)
+        22 -> listOf(NavigationUpdate.DIRECTION_STRAIGHT)
         else -> emptyList()
     }
 

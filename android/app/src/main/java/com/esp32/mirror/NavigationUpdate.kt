@@ -24,6 +24,7 @@ data class NavigationUpdate(
         const val DIRECTION_ARRIVE = 7
         const val DIRECTION_MERGE = 8
         const val DIRECTION_EXIT = 9
+        const val DIRECTION_UTURN_RIGHT = 10
         const val LIGHT_NONE = 0
         const val LIGHT_RED = 1
         const val LIGHT_GREEN = 2

@@ -3,8 +3,12 @@ package com.esp32.mirror
 data class RoundNavLaneCard(
     val directions: List<Int>,
     val recommended: Boolean,
-    val available: Boolean = directions.isNotEmpty()
-)
+    val directionAvailability: List<Boolean> =
+        List(directions.size) { true }
+) {
+    val available: Boolean
+        get() = recommended || directionAvailability.any { it }
+}
 
 class RoundNavLaneFocusController(
     private val durationMs: Long = DEFAULT_DURATION_MS,
@@ -146,37 +150,51 @@ class RoundNavLaneFocusController(
                 RoundNavLaneCard(
                     directions = directions,
                     recommended = isRecommended,
-                    available = isRecommended ||
-                        laneMatchesManeuver(state.maneuver, directions)
+                    directionAvailability = directions.map { direction ->
+                        laneDirectionMatchesManeuver(
+                            state.maneuver,
+                            direction
+                        )
+                    }
                 )
             }
         )
     }
 
-    private fun laneMatchesManeuver(
+    private fun laneDirectionMatchesManeuver(
         maneuver: Int,
-        directions: List<Int>
+        direction: Int
     ): Boolean {
-        if (directions.isEmpty()) return false
         return when (maneuver) {
             NavigationUpdate.DIRECTION_STRAIGHT ->
-                NavigationUpdate.DIRECTION_STRAIGHT in directions
-            NavigationUpdate.DIRECTION_LEFT,
+                direction == NavigationUpdate.DIRECTION_STRAIGHT
+            NavigationUpdate.DIRECTION_LEFT ->
+                direction == NavigationUpdate.DIRECTION_LEFT ||
+                    direction == NavigationUpdate.DIRECTION_SLIGHT_LEFT
             NavigationUpdate.DIRECTION_SLIGHT_LEFT ->
-                NavigationUpdate.DIRECTION_LEFT in directions ||
-                    NavigationUpdate.DIRECTION_SLIGHT_LEFT in directions
-            NavigationUpdate.DIRECTION_RIGHT,
-            NavigationUpdate.DIRECTION_SLIGHT_RIGHT,
+                direction == NavigationUpdate.DIRECTION_STRAIGHT ||
+                    direction == NavigationUpdate.DIRECTION_LEFT ||
+                    direction == NavigationUpdate.DIRECTION_SLIGHT_LEFT
+            NavigationUpdate.DIRECTION_RIGHT ->
+                direction == NavigationUpdate.DIRECTION_RIGHT ||
+                    direction == NavigationUpdate.DIRECTION_SLIGHT_RIGHT
+            NavigationUpdate.DIRECTION_SLIGHT_RIGHT ->
+                direction == NavigationUpdate.DIRECTION_STRAIGHT ||
+                    direction == NavigationUpdate.DIRECTION_RIGHT ||
+                    direction == NavigationUpdate.DIRECTION_SLIGHT_RIGHT
             NavigationUpdate.DIRECTION_EXIT ->
-                NavigationUpdate.DIRECTION_RIGHT in directions ||
-                    NavigationUpdate.DIRECTION_SLIGHT_RIGHT in directions ||
-                    NavigationUpdate.DIRECTION_EXIT in directions
+                direction == NavigationUpdate.DIRECTION_RIGHT ||
+                    direction == NavigationUpdate.DIRECTION_SLIGHT_RIGHT ||
+                    direction == NavigationUpdate.DIRECTION_EXIT
             NavigationUpdate.DIRECTION_UTURN ->
-                NavigationUpdate.DIRECTION_UTURN in directions
+                direction == NavigationUpdate.DIRECTION_UTURN ||
+                    direction == NavigationUpdate.DIRECTION_UTURN_RIGHT
             NavigationUpdate.DIRECTION_MERGE ->
-                NavigationUpdate.DIRECTION_MERGE in directions ||
-                    NavigationUpdate.DIRECTION_STRAIGHT in directions
+                direction == NavigationUpdate.DIRECTION_MERGE ||
+                    direction == NavigationUpdate.DIRECTION_STRAIGHT
             NavigationUpdate.DIRECTION_ARRIVE -> true
+            NavigationUpdate.DIRECTION_UNKNOWN ->
+                direction == NavigationUpdate.DIRECTION_STRAIGHT
             else -> false
         }
     }

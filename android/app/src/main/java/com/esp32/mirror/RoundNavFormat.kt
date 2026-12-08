@@ -96,6 +96,7 @@ internal object RoundNavFormat {
         NavigationUpdate.DIRECTION_SLIGHT_LEFT -> "↖"
         NavigationUpdate.DIRECTION_SLIGHT_RIGHT -> "↗"
         NavigationUpdate.DIRECTION_UTURN -> "↶"
+        NavigationUpdate.DIRECTION_UTURN_RIGHT -> "↷"
         NavigationUpdate.DIRECTION_MERGE -> "⤴"
         NavigationUpdate.DIRECTION_EXIT -> "↗"
         else -> ""

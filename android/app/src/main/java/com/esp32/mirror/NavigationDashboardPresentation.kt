@@ -425,12 +425,7 @@ private class CompanionDashboardView(context: Context) : View(context) {
                 canvas,
                 cardLeft + cardWidth / 2f,
                 centerY,
-                lane.directions,
-                when {
-                    lane.recommended -> Color.rgb(64, 237, 141)
-                    lane.available -> Color.rgb(45, 194, 112)
-                    else -> Color.rgb(238, 242, 247)
-                },
+                lane,
                 scale
             )
             if (lane.recommended) {
@@ -505,34 +500,52 @@ private class CompanionDashboardView(context: Context) : View(context) {
         canvas: Canvas,
         centerX: Float,
         centerY: Float,
-        directions: List<Int>,
+        lane: RoundNavLaneCard,
+        scale: Float
+    ) {
+        if (lane.directions.isEmpty()) {
+            drawMiniLaneDirection(
+                canvas,
+                centerX,
+                centerY,
+                NavigationUpdate.DIRECTION_UNKNOWN,
+                Color.rgb(238, 242, 247),
+                scale
+            )
+            return
+        }
+        lane.directions.forEachIndexed { index, direction ->
+            val available =
+                lane.directionAvailability.getOrNull(index) == true
+            val color = when {
+                available && lane.recommended -> Color.rgb(64, 237, 141)
+                available -> Color.rgb(45, 194, 112)
+                else -> Color.rgb(238, 242, 247)
+            }
+            drawMiniLaneDirection(
+                canvas,
+                centerX,
+                centerY,
+                direction,
+                color,
+                scale
+            )
+        }
+    }
+
+    private fun drawMiniLaneDirection(
+        canvas: Canvas,
+        centerX: Float,
+        centerY: Float,
+        direction: Int,
         color: Int,
         scale: Float
     ) {
-        val hasUturn = NavigationUpdate.DIRECTION_UTURN in directions
-        val hasStraight = NavigationUpdate.DIRECTION_STRAIGHT in directions
-        val hasLeft =
-            NavigationUpdate.DIRECTION_LEFT in directions ||
-                NavigationUpdate.DIRECTION_SLIGHT_LEFT in directions
-        val hasRight =
-            NavigationUpdate.DIRECTION_RIGHT in directions ||
-                NavigationUpdate.DIRECTION_SLIGHT_RIGHT in directions ||
-                NavigationUpdate.DIRECTION_EXIT in directions
-        val hasMerge = NavigationUpdate.DIRECTION_MERGE in directions
-
         lanePath.reset()
         laneHeadPath.reset()
-        if (hasUturn) {
-            lanePath.moveTo(6f, 9f)
-            lanePath.lineTo(6f, -3f)
-            lanePath.cubicTo(6f, -12f, -6f, -12f, -6f, -3f)
-            lanePath.lineTo(-6f, 1f)
-            laneHeadPath.moveTo(-6f, 6f)
-            laneHeadPath.lineTo(-9f, 0f)
-            laneHeadPath.lineTo(-3f, 0f)
-            laneHeadPath.close()
-        } else {
-            if (hasStraight || hasMerge) {
+        when (direction) {
+            NavigationUpdate.DIRECTION_STRAIGHT,
+            NavigationUpdate.DIRECTION_MERGE -> {
                 lanePath.moveTo(0f, 9f)
                 lanePath.lineTo(0f, -8f)
                 laneHeadPath.moveTo(0f, -12f)
@@ -540,7 +553,8 @@ private class CompanionDashboardView(context: Context) : View(context) {
                 laneHeadPath.lineTo(3f, -7f)
                 laneHeadPath.close()
             }
-            if (hasLeft) {
+            NavigationUpdate.DIRECTION_LEFT,
+            NavigationUpdate.DIRECTION_SLIGHT_LEFT -> {
                 lanePath.moveTo(0f, 3f)
                 lanePath.lineTo(0f, 0f)
                 lanePath.quadTo(0f, -5f, -4f, -5f)
@@ -550,7 +564,9 @@ private class CompanionDashboardView(context: Context) : View(context) {
                 laneHeadPath.lineTo(-6f, -2f)
                 laneHeadPath.close()
             }
-            if (hasRight) {
+            NavigationUpdate.DIRECTION_RIGHT,
+            NavigationUpdate.DIRECTION_SLIGHT_RIGHT,
+            NavigationUpdate.DIRECTION_EXIT -> {
                 lanePath.moveTo(0f, 3f)
                 lanePath.lineTo(0f, 0f)
                 lanePath.quadTo(0f, -5f, 4f, -5f)
@@ -560,10 +576,30 @@ private class CompanionDashboardView(context: Context) : View(context) {
                 laneHeadPath.lineTo(6f, -2f)
                 laneHeadPath.close()
             }
-        }
-        if (lanePath.isEmpty && laneHeadPath.isEmpty) {
-            lanePath.moveTo(-3f, 1f)
-            lanePath.lineTo(3f, 1f)
+            NavigationUpdate.DIRECTION_UTURN -> {
+                lanePath.moveTo(6f, 9f)
+                lanePath.lineTo(6f, -3f)
+                lanePath.cubicTo(6f, -12f, -6f, -12f, -6f, -3f)
+                lanePath.lineTo(-6f, 1f)
+                laneHeadPath.moveTo(-6f, 6f)
+                laneHeadPath.lineTo(-9f, 0f)
+                laneHeadPath.lineTo(-3f, 0f)
+                laneHeadPath.close()
+            }
+            NavigationUpdate.DIRECTION_UTURN_RIGHT -> {
+                lanePath.moveTo(-6f, 9f)
+                lanePath.lineTo(-6f, -3f)
+                lanePath.cubicTo(-6f, -12f, 6f, -12f, 6f, -3f)
+                lanePath.lineTo(6f, 1f)
+                laneHeadPath.moveTo(6f, 6f)
+                laneHeadPath.lineTo(9f, 0f)
+                laneHeadPath.lineTo(3f, 0f)
+                laneHeadPath.close()
+            }
+            else -> {
+                lanePath.moveTo(-3f, 1f)
+                lanePath.lineTo(3f, 1f)
+            }
         }
 
         canvas.save()
