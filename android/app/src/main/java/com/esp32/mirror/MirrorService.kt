@@ -175,6 +175,9 @@ class MirrorService : Service() {
 
         fun latestPreview(): Bitmap? = activeService?.copyLatestPreview()
 
+        fun copyLatestTransmittedPreviewInto(target: Bitmap): Boolean =
+            activeService?.copyLatestTransmittedPreviewInto(target) == true
+
         fun captureSourceSize(): Pair<Int, Int>? {
             val service = activeService ?: return null
             if (!running || service.captureImageWidth <= 0 ||
@@ -286,6 +289,10 @@ class MirrorService : Service() {
     private val smartRenderer = ViewportRenderer()
     private val captureLock = Any()
     private var captureBitmap: Bitmap? = null
+    private val transmittedPreviewLock = Any()
+    private val transmittedPreviewPixels = IntArray(OUTPUT_SIZE * OUTPUT_SIZE)
+    private var transmittedPreviewBitmap: Bitmap? = null
+    private var lastTransmittedPreviewAt = 0L
     private lateinit var profileRepository: AppProfileRepository
     @Volatile
     private var smartEnabled = false
@@ -409,6 +416,12 @@ class MirrorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            runCatching {
+                startForegroundService(
+                    Intent(this, NavigationCaptureService::class.java)
+                        .setAction(NavigationCaptureService.ACTION_START)
+                )
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -981,6 +994,7 @@ class MirrorService : Service() {
     }
 
     private fun encodePixels() {
+        publishTransmittedPreview(SystemClock.elapsedRealtime())
         for (index in pixels.indices) {
             val color = pixels[index]
             if (swapRedBlue) {
@@ -996,6 +1010,53 @@ class MirrorService : Service() {
                     color and 0xFF
                 )
             }
+        }
+    }
+
+    private fun publishTransmittedPreview(now: Long) {
+        if (now - lastTransmittedPreviewAt < 200L) return
+        synchronized(transmittedPreviewLock) {
+            for (index in pixels.indices) {
+                val color = pixels[index]
+                var r = Color.red(color)
+                var g = Color.green(color)
+                var b = Color.blue(color)
+                if (swapRedBlue) {
+                    val red = r
+                    r = b
+                    b = red
+                }
+                if (fastMode) {
+                    r = (r shr 5) * 255 / 31
+                    g = (g shr 5) * 255 / 31
+                    b = (b shr 6) * 255 / 3
+                } else {
+                    r = (r shr 3) * 255 / 31
+                    g = (g shr 2) * 255 / 63
+                    b = (b shr 3) * 255 / 31
+                }
+                transmittedPreviewPixels[index] = Color.rgb(
+                    r.coerceIn(0, 255),
+                    g.coerceIn(0, 255),
+                    b.coerceIn(0, 255)
+                )
+            }
+            val bitmap = transmittedPreviewBitmap
+                ?: Bitmap.createBitmap(
+                    OUTPUT_SIZE,
+                    OUTPUT_SIZE,
+                    Bitmap.Config.ARGB_8888
+                ).also { transmittedPreviewBitmap = it }
+            bitmap.setPixels(
+                transmittedPreviewPixels,
+                0,
+                OUTPUT_SIZE,
+                0,
+                0,
+                OUTPUT_SIZE,
+                OUTPUT_SIZE
+            )
+            lastTransmittedPreviewAt = now
         }
     }
 
@@ -1547,6 +1608,18 @@ class MirrorService : Service() {
                 return@synchronized null
             }
             Bitmap.createBitmap(bitmap, 0, 0, width, height)
+        }
+    }
+
+    private fun copyLatestTransmittedPreviewInto(target: Bitmap): Boolean {
+        if (!running) return false
+        return synchronized(transmittedPreviewLock) {
+            val bitmap = transmittedPreviewBitmap ?: return@synchronized false
+            if (target.width != bitmap.width || target.height != bitmap.height) {
+                return@synchronized false
+            }
+            Canvas(target).drawBitmap(bitmap, 0f, 0f, null)
+            true
         }
     }
 
@@ -2223,7 +2296,7 @@ class MirrorService : Service() {
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_share)
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
+            .addAction(Notification.Action.Builder(null, "停止", stopIntent).build())
             .setOngoing(true)
             .build()
 
@@ -2279,6 +2352,11 @@ class MirrorService : Service() {
         sender.shutdownNow()
         controlExecutor.shutdownNow()
         heartbeatExecutor.shutdownNow()
+        synchronized(transmittedPreviewLock) {
+            transmittedPreviewBitmap?.recycle()
+            transmittedPreviewBitmap = null
+            lastTransmittedPreviewAt = 0L
+        }
         if (activeService === this) {
             activeService = null
         }

@@ -15,6 +15,9 @@
         tools:ignore="BatteryLife" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <queries tools:ignore="BatteryLife">
         <package android:name="com.autonavi.minimap" />

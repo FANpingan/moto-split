@@ -4,22 +4,30 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.res.Configuration
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaScannerConnection
 import android.media.projection.MediaProjectionManager
 import android.media.projection.MediaProjectionConfig
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.provider.MediaStore
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -29,6 +37,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -39,6 +48,7 @@ import com.esp32.mirror.ui.UiTheme
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -46,7 +56,10 @@ class MainActivity : Activity() {
     companion object {
         private const val PROJECTION_REQUEST = 1001
         private const val NOTIFICATION_REQUEST = 1002
+        private const val STORAGE_REQUEST = 1003
         private const val PREFS = "mirror"
+        private const val DOUYIN_PROFILE_URL = "https://v.douyin.com/Oo8Ewf7N7bg/"
+        private const val DOUYIN_ID = "77348714032"
     }
 
     private lateinit var host: EditText
@@ -87,12 +100,19 @@ class MainActivity : Activity() {
     private lateinit var monitorRaw: TextView
     private lateinit var monitorHistory: TextView
     private lateinit var monitorPermissionButton: Button
+    private lateinit var navigationLivePreview: ImageView
+    private lateinit var navigationLivePreviewStatus: TextView
     private var pages: List<View> = emptyList()
     private var navItems: List<NavItem> = emptyList()
     private var currentPage = 0
     private var pendingStart = false
+    private var launchMirrorRequested = false
     private var pendingNavigationCaptureStart = false
     private var startNavigationAfterProjection = false
+    private var pendingQrResource = 0
+    private var pendingQrFileName = ""
+    private var navigationPreviewHasFrame = false
+    private var navigationPreviewBitmap: Bitmap? = null
     private var cachedProfiles: List<AppProfile> = emptyList()
     private var lastListenerReconnectAt = 0L
     private val profileRepository by lazy { AppProfileRepository(this) }
@@ -101,6 +121,14 @@ class MainActivity : Activity() {
         override fun run() {
             updateServiceState()
             statusHandler.postDelayed(this, 500)
+        }
+    }
+    private val previewUpdater = object : Runnable {
+        override fun run() {
+            if (currentPage == 3) {
+                refreshNavigationLivePreview(MirrorService.running)
+            }
+            statusHandler.postDelayed(this, 250)
         }
     }
 
@@ -173,7 +201,8 @@ class MainActivity : Activity() {
         switchPage(0, animate = false)
         syncSmartControls()
         updateServiceState()
-        maybeRequestNotifications()
+        ensureNavigationCaptureRunning()
+        statusHandler.postDelayed({ startMirrorOnLaunch() }, 350L)
     }
 
     private fun buildTopBar(): View {
@@ -349,12 +378,6 @@ class MainActivity : Activity() {
         }
         UiTheme.primaryButton(this, action)
         quick.addView(action, matchWrap())
-        quick.addView(Button(this).apply {
-            text = "悬浮实时选区"
-            setOnClickListener { openOverlayEditor() }
-        }.also { UiTheme.secondaryButton(this, it) }, matchWrap().apply {
-            topMargin = dp(8)
-        })
         content.addView(quick, cardParams())
 
         val navigationCard = UiTheme.cardLayout(this, "熄屏自动副屏")
@@ -397,6 +420,7 @@ class MainActivity : Activity() {
         ).apply {
             setPadding(0, dp(12), 0, 0)
         })
+        navigationCard.visibility = View.GONE
         content.addView(navigationCard, cardParams())
         return page
     }
@@ -563,8 +587,42 @@ class MainActivity : Activity() {
     private fun buildNavigationMonitorPage(): View {
         val (page, content) = page(
             "导航监看",
-            "手机本地解析高德通知与广播，不依赖 ESP32"
+            "查看 ESP32 实际收到的导航画面与解析数据"
         )
+        val previewCard = UiTheme.cardLayout(this, "ESP32 实时目标帧")
+        val previewFrame = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.BLACK)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), UiTheme.BORDER)
+            }
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        navigationLivePreview = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "ESP32 当前传输画面"
+        }
+        previewFrame.addView(
+            navigationLivePreview,
+            FrameLayout.LayoutParams(dp(220), dp(220), Gravity.CENTER)
+        )
+        previewCard.addView(previewFrame, matchWrap())
+        navigationLivePreviewStatus = UiTheme.body(
+            this,
+            if (MirrorService.running) "等待首个传输帧" else "传屏未运行"
+        ).apply {
+            setPadding(0, dp(10), 0, 0)
+        }
+        previewCard.addView(navigationLivePreviewStatus, matchWrap())
+        previewCard.addView(UiTheme.body(
+            this,
+            "这里显示当前发往 ESP32 的 240×240 目标帧，包含亮屏传屏、智能取景和熄屏导航画面。"
+        ).apply {
+            setPadding(0, dp(8), 0, 0)
+            textSize = 11f
+        }, matchWrap())
+        content.addView(previewCard, cardParams())
+
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(18))
@@ -683,7 +741,65 @@ class MainActivity : Activity() {
     }
 
     private fun buildMorePage(): View {
-        val (page, content) = page("更多", "使用说明与安全提示")
+        val (page, content) = page("更多", "关注、赞赏与使用说明")
+        val follow = UiTheme.cardLayout(this, "关注 moto助手")
+        follow.addView(UiTheme.body(
+            this,
+            "抖音号  $DOUYIN_ID\n" +
+                "通过作者分享链接打开抖音，查看最新作品与更新。"
+        ))
+        follow.addView(Button(this).apply {
+            text = "打开抖音关注页"
+            setOnClickListener { openDouyinProfile() }
+        }.also { UiTheme.primaryButton(this, it) }, matchWrap().apply {
+            topMargin = dp(12)
+        })
+        follow.addView(Button(this).apply {
+            text = "复制抖音号"
+            setOnClickListener {
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("抖音号", DOUYIN_ID))
+                Toast.makeText(this@MainActivity, "抖音号已复制", Toast.LENGTH_SHORT).show()
+            }
+        }.also { UiTheme.secondaryButton(this, it) }, matchWrap().apply {
+            topMargin = dp(8)
+        })
+        content.addView(follow, cardParams())
+
+        val support = UiTheme.cardLayout(this, "赞赏与支持")
+        support.addView(UiTheme.body(
+            this,
+            "赞赏完全自愿，感谢每一份心意。点击按钮可查看并保存收款码。"
+        ))
+        support.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Button(this@MainActivity).apply {
+                text = "微信赞赏码"
+                setOnClickListener {
+                    showPaymentCode(
+                        "微信赞赏码",
+                        R.drawable.wechat_support_qr,
+                        "wechat-support"
+                    )
+                }
+            }.also { UiTheme.primaryButton(this@MainActivity, it) }, matchWrap().apply {
+                topMargin = dp(12)
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "支付宝收款码"
+                setOnClickListener {
+                    showPaymentCode(
+                        "支付宝收款码",
+                        R.drawable.alipay_support_qr,
+                        "alipay-support"
+                    )
+                }
+            }.also { UiTheme.secondaryButton(this@MainActivity, it) }, matchWrap().apply {
+                topMargin = dp(8)
+            })
+        }, matchWrap())
+        content.addView(support, cardParams())
+
         val about = UiTheme.cardLayout(this, "关于 moto助手")
         val appVersion = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
@@ -691,7 +807,9 @@ class MainActivity : Activity() {
         about.addView(UiTheme.body(
             this,
             "版本 $appVersion\n" +
-                "ESP32-C3 无线显示与智能取景控制端"
+                "ESP32-C3 无线显示、导航监看与智能取景控制端\n\n" +
+                "Copyright © 2026 FANpingan\n" +
+                "PolyForm Noncommercial License 1.0.0"
         ))
         content.addView(about, cardParams())
 
@@ -713,6 +831,132 @@ class MainActivity : Activity() {
         ))
         content.addView(guide, cardParams())
         return page
+    }
+
+    private fun openDouyinProfile() {
+        val opened = runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DOUYIN_PROFILE_URL)))
+        }.isSuccess
+        if (!opened) {
+            Toast.makeText(this, "未找到可用浏览器，请复制抖音号后搜索", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showPaymentCode(title: String, resource: Int, fileName: String) {
+        val image = ImageView(this).apply {
+            setImageResource(resource)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            background = GradientDrawable().apply { setColor(Color.WHITE) }
+            contentDescription = title
+        }
+        val frame = FrameLayout(this).apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            addView(
+                image,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    minOf(
+                        dp(430),
+                        (resources.displayMetrics.heightPixels * 0.58f).roundToInt()
+                    ),
+                    Gravity.CENTER
+                )
+            )
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(frame)
+            .setPositiveButton("保存到相册") { _, _ ->
+                saveQrToGallery(resource, fileName)
+            }
+            .setNegativeButton("关闭", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.9f).roundToInt(),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        dialog.show()
+    }
+
+    private fun saveQrToGallery(resource: Int, fileName: String) {
+        if (Build.VERSION.SDK_INT < 29 &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingQrResource = resource
+            pendingQrFileName = fileName
+            requestPermissions(
+                arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                STORAGE_REQUEST
+            )
+            return
+        }
+        pendingQrResource = 0
+        pendingQrFileName = ""
+        Thread {
+            val saved = runCatching {
+                val bitmap = checkNotNull(BitmapFactory.decodeResource(resources, resource))
+                try {
+                    saveBitmapToGallery(bitmap, fileName)
+                } finally {
+                    bitmap.recycle()
+                }
+            }.isSuccess
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    if (saved) "收款码已保存到相册" else "保存失败，请检查存储空间",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.start()
+    }
+
+    @SuppressLint("InlinedApi")
+    private fun saveBitmapToGallery(bitmap: Bitmap, baseName: String) {
+        val name = "$baseName-${System.currentTimeMillis()}.png"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/moto助手")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = checkNotNull(
+                resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            )
+            try {
+                checkNotNull(resolver.openOutputStream(uri)).use { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+                }
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                check(resolver.update(uri, values, null, null) == 1)
+            } catch (failure: Exception) {
+                resolver.delete(uri, null, null)
+                throw failure
+            }
+            return
+        }
+        val folder = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            "moto助手"
+        )
+        check(folder.isDirectory || folder.mkdirs())
+        val file = File(folder, name)
+        try {
+            file.outputStream().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            }
+            MediaScannerConnection.scanFile(this, arrayOf(file.path), arrayOf("image/png"), null)
+        } catch (failure: Exception) {
+            file.delete()
+            throw failure
+        }
     }
 
     private fun statusRow(parent: LinearLayout, label: String, value: String): TextView {
@@ -783,11 +1027,14 @@ class MainActivity : Activity() {
         refreshProfileControls()
         updateServiceState()
         statusHandler.removeCallbacks(statusUpdater)
+        statusHandler.removeCallbacks(previewUpdater)
         statusHandler.post(statusUpdater)
+        statusHandler.post(previewUpdater)
     }
 
     override fun onPause() {
         statusHandler.removeCallbacks(statusUpdater)
+        statusHandler.removeCallbacks(previewUpdater)
         saveSmartSettings()
         super.onPause()
     }
@@ -795,7 +1042,12 @@ class MainActivity : Activity() {
     private fun updateServiceState() {
         val running = MirrorService.running
         val navigationCaptureRunning = NavigationCaptureService.running
-        action.text = if (running) "停止传屏" else "开始传屏"
+        action.text = when {
+            running -> "停止传屏"
+            pendingStart -> "等待录屏授权…"
+            else -> "开始传屏"
+        }
+        action.isEnabled = !pendingStart
         deviceAction.text = action.text
         statusText.text = MirrorService.status
         deviceStatusText.text = MirrorService.status
@@ -819,6 +1071,7 @@ class MainActivity : Activity() {
                 Color.rgb(116, 87, 36)
             }
         )
+        refreshNavigationLivePreview(running)
         homeBadge.text = when {
             running -> "●  无线显示运行中"
             navigationCaptureRunning -> "●  高德导航采集中"
@@ -893,6 +1146,50 @@ class MainActivity : Activity() {
         navigationPermissionButton.visibility =
             if (notificationReaderEnabled) View.GONE else View.VISIBLE
         refreshNavigationMonitor()
+    }
+
+    private fun refreshNavigationLivePreview(running: Boolean) {
+        if (!::navigationLivePreview.isInitialized ||
+            !::navigationLivePreviewStatus.isInitialized
+        ) {
+            return
+        }
+        val bitmap = navigationPreviewBitmap
+            ?: Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888).also {
+                navigationPreviewBitmap = it
+            }
+        val hasFrame = running &&
+            MirrorService.copyLatestTransmittedPreviewInto(bitmap)
+        if (hasFrame) {
+            navigationLivePreview.setImageBitmap(bitmap)
+            navigationLivePreview.invalidate()
+            navigationPreviewHasFrame = true
+            navigationLivePreviewStatus.text =
+                "实时刷新 · ${if (MirrorService.navigationDashboardActive) "熄屏导航副屏" else "手机传屏"}"
+            navigationLivePreviewStatus.setTextColor(UiTheme.GREEN)
+            return
+        }
+        if (!running) {
+            if (navigationPreviewHasFrame) {
+                navigationLivePreview.setImageDrawable(null)
+                navigationPreviewHasFrame = false
+            }
+            navigationLivePreviewStatus.text = "传屏已停止 · 后台导航采集继续运行"
+            navigationLivePreviewStatus.setTextColor(UiTheme.AMBER)
+        } else {
+            navigationLivePreviewStatus.text = "等待首个传输帧"
+            navigationLivePreviewStatus.setTextColor(UiTheme.TEXT_SECONDARY)
+        }
+    }
+
+    override fun onDestroy() {
+        statusHandler.removeCallbacksAndMessages(null)
+        if (::navigationLivePreview.isInitialized) {
+            navigationLivePreview.setImageDrawable(null)
+        }
+        navigationPreviewBitmap?.recycle()
+        navigationPreviewBitmap = null
+        super.onDestroy()
     }
 
     private fun refreshNavigationMonitor() {
@@ -1175,13 +1472,22 @@ class MainActivity : Activity() {
 
     private fun toggleMirror() {
         if (MirrorService.running) {
-            startService(
-                Intent(this, MirrorService::class.java).setAction(MirrorService.ACTION_STOP)
-            )
-            updateServiceState()
+            stopMirrorAndContinueNavigation()
             return
         }
-        startNavigationAfterProjection = false
+        startMirrorFlow()
+    }
+
+    private fun startMirrorOnLaunch() {
+        if (launchMirrorRequested) return
+        launchMirrorRequested = true
+        if (MirrorService.running) return
+        startMirrorFlow()
+    }
+
+    private fun startMirrorFlow() {
+        ensureNavigationCaptureRunning()
+        startNavigationAfterProjection = true
         saveSettings()
         saveSmartSettings()
         pendingStart = true
@@ -1192,6 +1498,21 @@ class MainActivity : Activity() {
         ) {
             requestProjection()
         }
+    }
+
+    private fun stopMirrorAndContinueNavigation() {
+        pendingStart = false
+        startNavigationAfterProjection = false
+        startService(
+            Intent(this, MirrorService::class.java).setAction(MirrorService.ACTION_STOP)
+        )
+        ensureNavigationCaptureRunning()
+        Toast.makeText(
+            this,
+            "已停止录屏，后台导航采集继续保持运行",
+            Toast.LENGTH_LONG
+        ).show()
+        statusHandler.postDelayed({ updateServiceState() }, 250L)
     }
 
     private fun toggleNavigationDashboard() {
@@ -1326,6 +1647,18 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == STORAGE_REQUEST && pendingQrResource != 0) {
+            val resource = pendingQrResource
+            val fileName = pendingQrFileName
+            pendingQrResource = 0
+            pendingQrFileName = ""
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                saveQrToGallery(resource, fileName)
+            } else {
+                Toast.makeText(this, "未授予存储权限，无法保存收款码", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         if (requestCode == NOTIFICATION_REQUEST && pendingNavigationCaptureStart) {
             pendingNavigationCaptureStart = false
             launchNavigationCapture()
@@ -1357,6 +1690,7 @@ class MainActivity : Activity() {
             putExtra("navigation_dashboard", startNavigationAfterProjection)
         }
         startNavigationAfterProjection = false
+        ensureNavigationCaptureRunning()
         startForegroundService(intent)
     }
 
