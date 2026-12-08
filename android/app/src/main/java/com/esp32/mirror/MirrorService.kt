@@ -129,6 +129,9 @@ class MirrorService : Service() {
         var navigationDashboardEnabled = false
             private set
         @Volatile
+        var navigationDashboardForced = false
+            private set
+        @Volatile
         var status = "未启动"
             private set
         @Volatile
@@ -168,6 +171,14 @@ class MirrorService : Service() {
 
         fun setNavigationDashboardEnabled(enabled: Boolean) {
             activeService?.setNavigationDashboardAutoEnabledNow(enabled)
+        }
+
+        fun enterNavigationDashboardMode() {
+            activeService?.setNavigationDashboardForcedNow(true)
+        }
+
+        fun resumeScreenMirroring() {
+            activeService?.setNavigationDashboardForcedNow(false)
         }
 
         fun navigationDashboardStatus(): String =
@@ -452,6 +463,7 @@ class MirrorService : Service() {
         activeService = this
         navigationDashboardActive = false
         navigationDashboardEnabled = false
+        navigationDashboardForced = false
         navigationDashboardStatus = "未启用"
         status = "正在启动屏幕采集..."
         consecutiveFailures = 0
@@ -655,6 +667,7 @@ class MirrorService : Service() {
             if (!running) return@post
             navigationDashboardEnabled = enabled
             if (!enabled) {
+                navigationDashboardForced = false
                 navigationDashboardStatus = "已关闭"
                 disableNavigationDashboardNow()
                 return@post
@@ -664,11 +677,32 @@ class MirrorService : Service() {
         }
     }
 
+    private fun setNavigationDashboardForcedNow(forced: Boolean) {
+        retryHandler.post {
+            if (!running) return@post
+            navigationDashboardForced = forced
+            navigationDashboardEnabled = true
+            if (forced) {
+                navigationDashboardStatus = "正在启动导航副屏"
+                status = "已停止手机画面投屏，正在启动导航副屏"
+                enableNavigationDashboardNow()
+            } else {
+                navigationDashboardStatus = "正在恢复手机画面传屏"
+                status = "正在恢复手机画面传屏"
+                applyNavigationDashboardForScreenState()
+            }
+        }
+    }
+
     private fun applyNavigationDashboardForScreenState(
         screenOff: Boolean? = null
     ) {
         retryHandler.post {
             if (!running || !navigationDashboardEnabled) return@post
+            if (navigationDashboardForced) {
+                enableNavigationDashboardNow()
+                return@post
+            }
             val shouldShowDashboard =
                 screenOff ?: (powerManager?.isInteractive == false)
             if (shouldShowDashboard) {
@@ -736,16 +770,27 @@ class MirrorService : Service() {
             retryHandler.post(navigationDashboardRefresh)
             startNavigationForeground()
 
-            navigationDashboardStatus = "熄屏副屏运行中"
-            status = "手机已熄屏，正在显示自绘副屏"
+            navigationDashboardStatus = if (navigationDashboardForced) {
+                "导航副屏运行中"
+            } else {
+                "熄屏副屏运行中"
+            }
+            status = if (navigationDashboardForced) {
+                "手机画面投屏已暂停，正在传输导航副屏"
+            } else {
+                "手机已熄屏，正在显示自绘副屏"
+            }
 
             // Firmware-side structured navigation rendering must be disabled so
             // it does not discard the self-rendered video frames.
             sendNavigation(NavigationUpdate.inactive())
         } catch (error: Exception) {
             navigationDashboardActive = false
+            if (navigationDashboardForced) {
+                navigationDashboardForced = false
+            }
             releaseNavigationDashboardResources()
-            status = "熄屏导航启动失败：${error.message ?: error.javaClass.simpleName}"
+            status = "导航副屏启动失败：${error.message ?: error.javaClass.simpleName}"
             navigationDashboardStatus = "启动失败"
             Log.e("ESP32Navigation", "failed to create dashboard display", error)
             if (projection != null) {
@@ -769,7 +814,9 @@ class MirrorService : Service() {
         } else {
             status = "主屏采集已结束，请重新开始传屏"
         }
-        navigationDashboardStatus = if (navigationDashboardEnabled) {
+        navigationDashboardStatus = if (navigationDashboardForced) {
+            "导航副屏运行中"
+        } else if (navigationDashboardEnabled) {
             "亮屏投屏中 · 熄屏后自动切换"
         } else {
             "已关闭"
@@ -2251,7 +2298,7 @@ class MirrorService : Service() {
 
     private fun startNavigationForeground() {
         startForegroundWith(
-            "熄屏导航副屏运行中",
+            "导航副屏运行中",
             streamingForegroundType()
         )
     }
@@ -2311,6 +2358,7 @@ class MirrorService : Service() {
         val wasRunning = running
         running = false
         navigationDashboardEnabled = false
+        navigationDashboardForced = false
         amapBroadcastProvider?.stop()
         amapBroadcastProvider = null
         releaseNavigationDashboardResources()
@@ -2385,6 +2433,7 @@ class MirrorService : Service() {
         writer.println(
             "dashboard.active=$navigationDashboardActive " +
                 "dashboard.enabled=$navigationDashboardEnabled " +
+                "dashboard.forced=$navigationDashboardForced " +
                 "dashboard.status=$navigationDashboardStatus"
         )
         writer.println(MirrorNotificationListenerService.diagnostics())

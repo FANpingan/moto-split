@@ -1042,7 +1042,10 @@ class MainActivity : Activity() {
     private fun updateServiceState() {
         val running = MirrorService.running
         val navigationCaptureRunning = NavigationCaptureService.running
+        val navigationDashboardOutput =
+            running && MirrorService.navigationDashboardForced
         action.text = when {
+            navigationDashboardOutput -> "恢复传屏"
             running -> "停止传屏"
             pendingStart -> "等待录屏授权…"
             else -> "开始传屏"
@@ -1052,6 +1055,7 @@ class MainActivity : Activity() {
         statusText.text = MirrorService.status
         deviceStatusText.text = MirrorService.status
         topStatus.text = when {
+            navigationDashboardOutput -> "●  导航副屏"
             running -> "●  传输中"
             navigationCaptureRunning -> "●  导航采集中"
             else -> "●  待机"
@@ -1073,6 +1077,7 @@ class MainActivity : Activity() {
         )
         refreshNavigationLivePreview(running)
         homeBadge.text = when {
+            navigationDashboardOutput -> "●  导航副屏传输中"
             running -> "●  无线显示运行中"
             navigationCaptureRunning -> "●  高德导航采集中"
             else -> "●  设备待机"
@@ -1081,11 +1086,14 @@ class MainActivity : Activity() {
             if (running || navigationCaptureRunning) UiTheme.GREEN else UiTheme.AMBER
         )
         homeTitle.text = when {
+            navigationDashboardOutput -> "导航画面正在传输"
             running -> "画面正在传输"
             navigationCaptureRunning -> "正在读取高德导航"
             else -> "准备好开始传屏"
         }
         homeDetail.text = when {
+            navigationDashboardOutput ->
+                "手机画面投屏已暂停，ESP32 正在直接显示导航副屏。"
             running -> "ESP32 已连接，当前画面由智能取景引擎实时合成。"
             navigationCaptureRunning -> "后台服务不录屏，熄屏后继续等待高德广播或导航通知。"
             else -> "连接 xshixiong 后，一键把手机画面发送到 ESP32。"
@@ -1165,7 +1173,11 @@ class MainActivity : Activity() {
             navigationLivePreview.invalidate()
             navigationPreviewHasFrame = true
             navigationLivePreviewStatus.text =
-                "实时刷新 · ${if (MirrorService.navigationDashboardActive) "熄屏导航副屏" else "手机传屏"}"
+                "实时刷新 · ${when {
+                    MirrorService.navigationDashboardForced -> "导航副屏"
+                    MirrorService.navigationDashboardActive -> "熄屏导航副屏"
+                    else -> "手机传屏"
+                }}"
             navigationLivePreviewStatus.setTextColor(UiTheme.GREEN)
             return
         }
@@ -1472,7 +1484,23 @@ class MainActivity : Activity() {
 
     private fun toggleMirror() {
         if (MirrorService.running) {
-            stopMirrorAndContinueNavigation()
+            if (MirrorService.navigationDashboardForced) {
+                MirrorService.resumeScreenMirroring()
+                Toast.makeText(
+                    this,
+                    "正在恢复手机画面传屏",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                ensureNavigationCaptureRunning()
+                MirrorService.enterNavigationDashboardMode()
+                Toast.makeText(
+                    this,
+                    "手机画面投屏已停止，导航副屏开始传输",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            statusHandler.postDelayed({ updateServiceState() }, 250L)
             return
         }
         startMirrorFlow()
@@ -1498,21 +1526,6 @@ class MainActivity : Activity() {
         ) {
             requestProjection()
         }
-    }
-
-    private fun stopMirrorAndContinueNavigation() {
-        pendingStart = false
-        startNavigationAfterProjection = false
-        startService(
-            Intent(this, MirrorService::class.java).setAction(MirrorService.ACTION_STOP)
-        )
-        ensureNavigationCaptureRunning()
-        Toast.makeText(
-            this,
-            "已停止录屏，后台导航采集继续保持运行",
-            Toast.LENGTH_LONG
-        ).show()
-        statusHandler.postDelayed({ updateServiceState() }, 250L)
     }
 
     private fun toggleNavigationDashboard() {
