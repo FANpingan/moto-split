@@ -2,10 +2,14 @@ package com.esp32.mirror
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.Log
@@ -157,17 +161,20 @@ private class CompanionDashboardView(context: Context) : View(context) {
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         textSize = 13f
     }
-    private val laneArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    private val laneIconPaint =
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val laneIconResources = IntArray(24) { id ->
+        context.resources.getIdentifier(
+            "lane_pdf_$id",
+            "drawable",
+            context.packageName
+        )
     }
+    private val laneIconCache = arrayOfNulls<Bitmap>(24)
     private val laneCardRect = android.graphics.RectF()
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     private val arrow = Path()
     private val arrowHead = Path()
-    private val lanePath = Path()
-    private val laneHeadPath = Path()
     private val mediaIcon = Path()
     private val laneFocusController = RoundNavLaneFocusController()
     private val laneFocusExpiry = object : Runnable {
@@ -390,15 +397,6 @@ private class CompanionDashboardView(context: Context) : View(context) {
         val cardTop = 65f
         val cardHeight = 69f
         val centerY = 101f
-        val scale = when {
-            count >= 7 -> 0.8f
-            count == 6 -> 0.92f
-            count == 5 -> 1.05f
-            count == 4 -> 1.18f
-            count == 3 -> 1.3f
-            count == 2 -> 1.4f
-            else -> 1.5f
-        }
         lanes.forEachIndexed { index, lane ->
             val cardLeft = left + index * (cardWidth + gap)
             laneCardRect.set(
@@ -421,12 +419,13 @@ private class CompanionDashboardView(context: Context) : View(context) {
             }
             ringPaint.strokeWidth = if (lane.recommended) 2f else 1f
             canvas.drawRoundRect(laneCardRect, 7f, 7f, ringPaint)
-            drawMiniLaneArrow(
+            drawLaneIcon(
                 canvas,
                 cardLeft + cardWidth / 2f,
                 centerY,
                 lane,
-                scale
+                cardWidth,
+                cardHeight
             )
             if (lane.recommended) {
                 fillPaint.color = Color.rgb(64, 237, 141)
@@ -496,133 +495,64 @@ private class CompanionDashboardView(context: Context) : View(context) {
         else -> "前方行驶"
     }
 
-    private fun drawMiniLaneArrow(
+    private fun drawLaneIcon(
         canvas: Canvas,
         centerX: Float,
         centerY: Float,
         lane: RoundNavLaneCard,
-        scale: Float
+        cardWidth: Float,
+        cardHeight: Float
     ) {
-        if (lane.directions.isEmpty()) {
-            drawMiniLaneDirection(
-                canvas,
-                centerX,
-                centerY,
-                NavigationUpdate.DIRECTION_UNKNOWN,
-                Color.rgb(238, 242, 247),
-                scale
+        val iconId = lane.iconId
+        if (iconId == null || iconId !in 0..23) {
+            fillPaint.color = Color.rgb(238, 242, 247)
+            canvas.drawRoundRect(
+                centerX - 5f,
+                centerY - 1f,
+                centerX + 5f,
+                centerY + 1f,
+                1f,
+                1f,
+                fillPaint
             )
             return
         }
-        val componentScale = when (lane.directions.size) {
-            1 -> scale
-            2 -> scale * 0.82f
-            else -> scale * 0.66f
+        val bitmap = laneIconCache[iconId]
+            ?: laneIconResources[iconId]
+                .takeIf { it != 0 }
+                ?.let { resourceId ->
+                    BitmapFactory.decodeResource(
+                        context.resources,
+                        resourceId
+                    )
+                }
+                ?.also { laneIconCache[iconId] = it }
+            ?: return
+        val targetScale = minOf(
+            (cardWidth - 4f) / bitmap.width,
+            (cardHeight - 10f) / bitmap.height
+        )
+        val targetWidth = bitmap.width * targetScale
+        val targetHeight = bitmap.height * targetScale
+        val color = when {
+            lane.recommended -> Color.rgb(64, 237, 141)
+            iconId in 15..23 -> Color.rgb(45, 194, 112)
+            else -> Color.rgb(238, 242, 247)
         }
-        val spacing = when (lane.directions.size) {
-            1 -> 0f
-            2 -> 10f * componentScale
-            else -> 8f * componentScale
-        }
-        val startOffset =
-            -spacing * (lane.directions.size - 1) / 2f
-        lane.directions.forEachIndexed { index, direction ->
-            val available =
-                lane.directionAvailability.getOrNull(index) == true
-            val color = when {
-                available && lane.recommended -> Color.rgb(64, 237, 141)
-                available -> Color.rgb(45, 194, 112)
-                else -> Color.rgb(238, 242, 247)
-            }
-            drawMiniLaneDirection(
-                canvas,
-                centerX + startOffset + index * spacing,
-                centerY,
-                direction,
-                color,
-                componentScale
-            )
-        }
-    }
-
-    private fun drawMiniLaneDirection(
-        canvas: Canvas,
-        centerX: Float,
-        centerY: Float,
-        direction: Int,
-        color: Int,
-        scale: Float
-    ) {
-        lanePath.reset()
-        laneHeadPath.reset()
-        when (direction) {
-            NavigationUpdate.DIRECTION_STRAIGHT,
-            NavigationUpdate.DIRECTION_MERGE -> {
-                lanePath.moveTo(0f, 9f)
-                lanePath.lineTo(0f, -8f)
-                laneHeadPath.moveTo(0f, -12f)
-                laneHeadPath.lineTo(-3f, -7f)
-                laneHeadPath.lineTo(3f, -7f)
-                laneHeadPath.close()
-            }
-            NavigationUpdate.DIRECTION_LEFT,
-            NavigationUpdate.DIRECTION_SLIGHT_LEFT -> {
-                lanePath.moveTo(0f, 3f)
-                lanePath.lineTo(0f, 0f)
-                lanePath.quadTo(0f, -5f, -4f, -5f)
-                lanePath.lineTo(-7f, -5f)
-                laneHeadPath.moveTo(-11f, -5f)
-                laneHeadPath.lineTo(-6f, -8f)
-                laneHeadPath.lineTo(-6f, -2f)
-                laneHeadPath.close()
-            }
-            NavigationUpdate.DIRECTION_RIGHT,
-            NavigationUpdate.DIRECTION_SLIGHT_RIGHT,
-            NavigationUpdate.DIRECTION_EXIT -> {
-                lanePath.moveTo(0f, 3f)
-                lanePath.lineTo(0f, 0f)
-                lanePath.quadTo(0f, -5f, 4f, -5f)
-                lanePath.lineTo(7f, -5f)
-                laneHeadPath.moveTo(11f, -5f)
-                laneHeadPath.lineTo(6f, -8f)
-                laneHeadPath.lineTo(6f, -2f)
-                laneHeadPath.close()
-            }
-            NavigationUpdate.DIRECTION_UTURN -> {
-                lanePath.moveTo(6f, 9f)
-                lanePath.lineTo(6f, -3f)
-                lanePath.cubicTo(6f, -12f, -6f, -12f, -6f, -3f)
-                lanePath.lineTo(-6f, 1f)
-                laneHeadPath.moveTo(-6f, 6f)
-                laneHeadPath.lineTo(-9f, 0f)
-                laneHeadPath.lineTo(-3f, 0f)
-                laneHeadPath.close()
-            }
-            NavigationUpdate.DIRECTION_UTURN_RIGHT -> {
-                lanePath.moveTo(-6f, 9f)
-                lanePath.lineTo(-6f, -3f)
-                lanePath.cubicTo(-6f, -12f, 6f, -12f, 6f, -3f)
-                lanePath.lineTo(6f, 1f)
-                laneHeadPath.moveTo(6f, 6f)
-                laneHeadPath.lineTo(9f, 0f)
-                laneHeadPath.lineTo(3f, 0f)
-                laneHeadPath.close()
-            }
-            else -> {
-                lanePath.moveTo(-3f, 1f)
-                lanePath.lineTo(3f, 1f)
-            }
-        }
-
-        canvas.save()
-        canvas.translate(centerX, centerY)
-        canvas.scale(scale, scale)
-        laneArrowPaint.color = color
-        laneArrowPaint.strokeWidth = 1.8f / scale
-        canvas.drawPath(lanePath, laneArrowPaint)
-        fillPaint.color = color
-        canvas.drawPath(laneHeadPath, fillPaint)
-        canvas.restore()
+        laneIconPaint.colorFilter =
+            PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(
+            bitmap,
+            null,
+            android.graphics.RectF(
+                centerX - targetWidth / 2f,
+                centerY - targetHeight / 2f,
+                centerX + targetWidth / 2f,
+                centerY + targetHeight / 2f
+            ),
+            laneIconPaint
+        )
+        laneIconPaint.colorFilter = null
     }
 
     private fun drawDistance(canvas: Canvas) {

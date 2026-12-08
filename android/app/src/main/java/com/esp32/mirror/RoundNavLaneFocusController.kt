@@ -1,13 +1,16 @@
 package com.esp32.mirror
 
 data class RoundNavLaneCard(
-    val directions: List<Int>,
+    val directions: List<Int> = emptyList(),
     val recommended: Boolean,
     val directionAvailability: List<Boolean> =
-        List(directions.size) { true }
+        List(directions.size) { true },
+    val iconId: Int? = null
 ) {
     val available: Boolean
-        get() = recommended || directionAvailability.any { it }
+        get() = recommended ||
+            iconId?.let { it in 15..23 } == true ||
+            directionAvailability.any { it }
 }
 
 class RoundNavLaneFocusController(
@@ -117,17 +120,27 @@ class RoundNavLaneFocusController(
         val laneDirections = guidance.laneDirections.ifEmpty {
             guidance.directions.map { listOf(it) }
         }
-        if (laneDirections.size !in 1..MAX_VISIBLE_LANES) return null
-        val normalizedDirections = laneDirections.map { directions ->
+        val iconIds = guidance.laneIconIds
+        val laneCount = maxOf(laneDirections.size, iconIds.size)
+        if (laneCount !in 1..MAX_VISIBLE_LANES) return null
+        val normalizedDirections = List(laneCount) { index ->
+            val directions = laneDirections.getOrNull(index).orEmpty()
             directions
                 .filter { it != NavigationUpdate.DIRECTION_UNKNOWN }
                 .distinct()
                 .sortedBy(::laneDirectionOrder)
         }
-        if (normalizedDirections.all { it.isEmpty() }) return null
+        val normalizedIcons = List(laneCount) { index ->
+            iconIds.getOrNull(index)?.takeIf { it in 0..23 }
+        }
+        if (normalizedIcons.all { it == null } &&
+            normalizedDirections.all { it.isEmpty() }
+        ) {
+            return null
+        }
 
         val recommended = guidance.recommendedIndices
-            .filter { it in laneDirections.indices }
+            .filter { it in 0 until laneCount }
             .distinct()
             .sorted()
         val lanePart = normalizedDirections.joinToString("/") {
@@ -136,6 +149,7 @@ class RoundNavLaneFocusController(
         val signature = buildString {
             append(state.maneuver).append('|')
             append(state.nextRoad).append('|')
+            append(normalizedIcons.joinToString(",")).append('|')
             append(lanePart).append('|')
             append(recommended.joinToString(","))
         }
@@ -145,7 +159,8 @@ class RoundNavLaneFocusController(
             signature = signature,
             stepKey = stepKey,
             recommendationKey = recommendationKey,
-            lanes = normalizedDirections.mapIndexed { index, directions ->
+            lanes = normalizedIcons.indices.map { index ->
+                val directions = normalizedDirections[index]
                 val isRecommended = index in recommended
                 RoundNavLaneCard(
                     directions = directions,
@@ -155,7 +170,8 @@ class RoundNavLaneFocusController(
                             state.maneuver,
                             direction
                         )
-                    }
+                    },
+                    iconId = normalizedIcons[index]
                 )
             }
         )
@@ -187,8 +203,7 @@ class RoundNavLaneFocusController(
                     direction == NavigationUpdate.DIRECTION_SLIGHT_RIGHT ||
                     direction == NavigationUpdate.DIRECTION_EXIT
             NavigationUpdate.DIRECTION_UTURN ->
-                direction == NavigationUpdate.DIRECTION_UTURN ||
-                    direction == NavigationUpdate.DIRECTION_UTURN_RIGHT
+                direction == NavigationUpdate.DIRECTION_UTURN
             NavigationUpdate.DIRECTION_MERGE ->
                 direction == NavigationUpdate.DIRECTION_MERGE ||
                     direction == NavigationUpdate.DIRECTION_STRAIGHT
@@ -208,7 +223,6 @@ class RoundNavLaneFocusController(
         NavigationUpdate.DIRECTION_RIGHT,
         NavigationUpdate.DIRECTION_SLIGHT_RIGHT,
         NavigationUpdate.DIRECTION_EXIT -> 4
-        NavigationUpdate.DIRECTION_UTURN_RIGHT -> 5
         else -> 6
     }
 

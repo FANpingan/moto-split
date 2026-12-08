@@ -2439,6 +2439,7 @@ class MirrorService : Service() {
         navigation.laneGuidance.firstOrNull()?.let { lane ->
             writer.println(
                 "lanes.count=${lane.laneDirections.size} " +
+                    "lanes.icons=${lane.laneIconIds} " +
                     "lanes.directions=${lane.laneDirections} " +
                     "lanes.recommended=${lane.recommendedIndices} " +
                     "lanes.raw=${lane.rawText}"

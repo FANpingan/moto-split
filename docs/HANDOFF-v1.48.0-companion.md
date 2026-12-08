@@ -1,4 +1,4 @@
-# moto助手 v1.48.0 至 v1.48.7 交接记录
+# moto助手 v1.48.0 至 v1.49.0 交接记录
 
 更新日期：2026-12-08
 
@@ -63,7 +63,24 @@
 4=直行+右转、5=掉头、6=左转+右转、7=直行+左转+右转、
 8=掉头、9=直行+掉头、10=直行+掉头、11=左转+掉头、
 12=右转+右掉头、16=直行+左转+掉头`。当前高德版本额外观测到
-`17=右转、22=直行`。
+`17=右转、22=直行`。该手工方向表仅为历史记录，`v1.49.0` 起不再用于绘制。
+
+## v1.49.0 官方完整车道图标
+
+- 已获得版权方授权，可将 Navi-Link 的 `lane_pdf_0–23.png` 转换并集成到
+  `moto助手` 非商业版本；授权记录见 `THIRD_PARTY_NOTICES.md`。
+- `backLane` 数值直接作为 `lane_pdf_{N}` 图标编号，不再解释为多个方向后
+  手工拼接。
+- 24 张资源均转换为 53×70 透明白色蒙版，保留原始 alpha 轮廓；ESP32 最终
+  240×240 帧绘制时再按车道卡片尺寸缩放和着色。
+- 0–14 为灰色/不可走基础图标，15–23 为对应白色/可走图标。运行时将
+  0–14 显示为白色，15–23 显示为绿色，推荐车道使用亮绿色和绿色卡片。
+- 9–14 的掉头复合图标、13/14 的复杂车道图标都按完整 PNG 原样显示。
+- 当前手工 Canvas 掉头与组合箭头代码已废弃。
+
+实机输出的完整 `lane_pdf_4`（直行+右转）车道图标：
+
+![完整车道图标](screenshots/round-nav-lane-official-1490.png)
 
 ## 重要行为
 
@@ -77,12 +94,12 @@
 
 ## 构建与验证
 
-- Android：`1.48.7`，versionCode 66。
-- Android 单元测试：78，0 failures，0 errors。
-- Android Lint：0 errors，28 个既有样式/本地化警告。
-- APK：`moto-assistant-debug.apk`，1,372,047 bytes。
+- Android：`1.49.0`，versionCode 67。
+- Android 单元测试：80，0 failures，0 errors。
+- Android Lint：0 errors，53 个既有样式/本地化警告。
+- APK：`moto-assistant-debug.apk`，1,617,872 bytes。
 - APK SHA-256：
-  `D5155A67BA498C80E752B0E30B599194F9DA814C28A603ABE682F8B470563202`
+  `DE743C0EB05C1E8E7C5E2CF4B73939F5DF8DDB93279CA1A018E8FB4225CB3D11`
 - 已在 HONOR PPG-AN00（Android 17）覆盖安装并启动。
 - 冷启动确认自动出现系统录屏授权框；授权后 `MirrorService` 与
   `NavigationCaptureService` 同时作为前台服务运行。

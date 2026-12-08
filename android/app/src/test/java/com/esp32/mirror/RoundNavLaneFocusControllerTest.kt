@@ -245,6 +245,28 @@ class RoundNavLaneFocusControllerTest {
         assertTrue(controller.lanes[1].available)
     }
 
+    @Test
+    fun officialLaneIconIdsDriveCardsWithoutSynthesizedDirections() {
+        val controller = RoundNavLaneFocusController()
+        val state = laneState(emptyList(), listOf(1)).copy(
+            laneGuidance = listOf(
+                LaneGuidance(
+                    laneIconIds = listOf(9, 17, 22),
+                    selectedIndex = 1,
+                    recommendedIndices = listOf(1)
+                )
+            )
+        )
+
+        assertTrue(controller.update(state, 1_000L))
+        assertEquals(listOf(9, 17, 22), controller.lanes.map { it.iconId })
+        assertFalse(controller.lanes[0].available)
+        assertTrue(controller.lanes[1].available)
+        assertTrue(controller.lanes[1].recommended)
+        assertTrue(controller.lanes[2].available)
+        assertTrue(controller.lanes.all { it.directions.isEmpty() })
+    }
+
     private fun laneState(
         directions: List<List<Int>>,
         recommended: List<Int>

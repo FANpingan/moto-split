@@ -73,6 +73,19 @@ class RoundNavFormatTest {
     }
 
     @Test
+    fun formatsOfficialLaneIconIdsAndRecommendations() {
+        val guidance = LaneGuidance(
+            laneIconIds = listOf(9, 17, 22),
+            recommendedIndices = listOf(1)
+        )
+
+        assertEquals(
+            "9  【17】  22",
+            RoundNavFormat.laneGuidance(guidance)
+        )
+    }
+
+    @Test
     fun truncatesLongRoadNamesWithoutBreakingSurrogatePairs() {
         assertEquals("广顺北大街", RoundNavFormat.roadName("广顺北大街"))
         assertEquals(

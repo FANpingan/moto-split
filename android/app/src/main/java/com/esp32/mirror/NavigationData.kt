@@ -35,6 +35,7 @@ enum class TrafficLightDirection {
 data class LaneGuidance(
     val directions: List<Int> = emptyList(),
     val laneDirections: List<List<Int>> = emptyList(),
+    val laneIconIds: List<Int> = emptyList(),
     val selectedIndex: Int = -1,
     val recommendedIndices: List<Int> = emptyList(),
     val rawText: String = ""
@@ -93,6 +94,7 @@ data class NavigationState(
             "${it.directions.joinToString(",")}:${it.selectedIndex}:" +
                 "${it.laneDirections.joinToString(";") { lane -> "[" +
                     lane.joinToString(",") + "]" }}:" +
+                "icons=${it.laneIconIds.joinToString(",")}:" +
                 it.recommendedIndices.joinToString(",")
         }).append('|')
         append(trafficLight?.color).append('|')

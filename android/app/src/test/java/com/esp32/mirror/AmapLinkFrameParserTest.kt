@@ -109,22 +109,8 @@ class AmapLinkFrameParserTest {
         )
 
         val lane = state.laneGuidance.single()
-        assertEquals(
-            listOf(
-                listOf(
-                    NavigationUpdate.DIRECTION_LEFT,
-                    NavigationUpdate.DIRECTION_STRAIGHT
-                ),
-                listOf(
-                    NavigationUpdate.DIRECTION_LEFT,
-                    NavigationUpdate.DIRECTION_STRAIGHT
-                ),
-                listOf(
-                    NavigationUpdate.DIRECTION_STRAIGHT
-                )
-            ),
-            lane.laneDirections
-        )
+        assertTrue(lane.laneDirections.isEmpty())
+        assertEquals(listOf(2, 2, 0), lane.laneIconIds)
         assertEquals(listOf(0, 1), lane.recommendedIndices)
         assertEquals(0, lane.selectedIndex)
     }
@@ -144,17 +130,10 @@ class AmapLinkFrameParserTest {
             5_000L
         )
 
+        assertTrue(state.laneGuidance.single().laneDirections.isEmpty())
         assertEquals(
-            listOf(
-                listOf(
-                    NavigationUpdate.DIRECTION_LEFT,
-                    NavigationUpdate.DIRECTION_STRAIGHT
-                ),
-                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
-                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
-                listOf(NavigationUpdate.DIRECTION_RIGHT)
-            ),
-            state.laneGuidance.single().laneDirections
+            listOf(2, 0, 0, 3),
+            state.laneGuidance.single().laneIconIds
         )
         assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
     }
@@ -174,14 +153,10 @@ class AmapLinkFrameParserTest {
             5_000L
         )
 
+        assertTrue(state.laneGuidance.single().laneDirections.isEmpty())
         assertEquals(
-            listOf(
-                listOf(NavigationUpdate.DIRECTION_UTURN),
-                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
-                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
-                listOf(NavigationUpdate.DIRECTION_RIGHT)
-            ),
-            state.laneGuidance.single().laneDirections
+            listOf(5, 0, 0, 17),
+            state.laneGuidance.single().laneIconIds
         )
         assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
     }
@@ -201,27 +176,10 @@ class AmapLinkFrameParserTest {
             5_000L
         )
 
+        assertTrue(state.laneGuidance.single().laneDirections.isEmpty())
         assertEquals(
-            listOf(
-                listOf(
-                    NavigationUpdate.DIRECTION_STRAIGHT,
-                    NavigationUpdate.DIRECTION_RIGHT
-                ),
-                listOf(
-                    NavigationUpdate.DIRECTION_STRAIGHT,
-                    NavigationUpdate.DIRECTION_UTURN
-                ),
-                listOf(
-                    NavigationUpdate.DIRECTION_RIGHT,
-                    NavigationUpdate.DIRECTION_UTURN_RIGHT
-                ),
-                listOf(
-                    NavigationUpdate.DIRECTION_LEFT,
-                    NavigationUpdate.DIRECTION_UTURN,
-                    NavigationUpdate.DIRECTION_STRAIGHT
-                )
-            ),
-            state.laneGuidance.single().laneDirections
+            listOf(4, 9, 12, 16),
+            state.laneGuidance.single().laneIconIds
         )
     }
 
