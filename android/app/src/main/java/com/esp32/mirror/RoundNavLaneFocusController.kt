@@ -9,7 +9,7 @@ data class RoundNavLaneCard(
 ) {
     val available: Boolean
         get() = recommended ||
-            iconId?.let { it in 15..23 } == true ||
+            iconId?.let { it in 15..48 } == true ||
             directionAvailability.any { it }
 }
 
@@ -131,7 +131,7 @@ class RoundNavLaneFocusController(
                 .sortedBy(::laneDirectionOrder)
         }
         val normalizedIcons = List(laneCount) { index ->
-            iconIds.getOrNull(index)?.takeIf { it in 0..23 }
+            iconIds.getOrNull(index)?.takeIf { it in 0..48 }
         }
         if (normalizedIcons.all { it == null } &&
             normalizedDirections.all { it.isEmpty() }

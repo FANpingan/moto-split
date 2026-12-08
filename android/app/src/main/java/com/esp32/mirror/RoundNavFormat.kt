@@ -77,7 +77,7 @@ internal object RoundNavFormat {
     fun laneGuidance(guidance: LaneGuidance): String {
         if (guidance.laneIconIds.isNotEmpty()) {
             return guidance.laneIconIds.mapIndexed { index, iconId ->
-                val text = if (iconId in 0..23) iconId.toString() else "?"
+                val text = if (iconId in 0..48) iconId.toString() else "?"
                 if (index in guidance.recommendedIndices) "【$text】" else text
             }.joinToString("  ")
         }

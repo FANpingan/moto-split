@@ -8,8 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.Log
@@ -163,14 +161,14 @@ private class CompanionDashboardView(context: Context) : View(context) {
     }
     private val laneIconPaint =
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val laneIconResources = IntArray(24) { id ->
+    private val laneIconResources = IntArray(49) { id ->
         context.resources.getIdentifier(
             "lane_pdf_$id",
             "drawable",
             context.packageName
         )
     }
-    private val laneIconCache = arrayOfNulls<Bitmap>(24)
+    private val laneIconCache = arrayOfNulls<Bitmap>(49)
     private val laneCardRect = android.graphics.RectF()
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     private val arrow = Path()
@@ -504,7 +502,7 @@ private class CompanionDashboardView(context: Context) : View(context) {
         cardHeight: Float
     ) {
         val iconId = lane.iconId
-        if (iconId == null || iconId !in 0..23) {
+        if (iconId == null || iconId !in 0..48) {
             fillPaint.color = Color.rgb(238, 242, 247)
             canvas.drawRoundRect(
                 centerX - 5f,
@@ -534,13 +532,6 @@ private class CompanionDashboardView(context: Context) : View(context) {
         )
         val targetWidth = bitmap.width * targetScale
         val targetHeight = bitmap.height * targetScale
-        val color = when {
-            lane.recommended -> Color.rgb(64, 237, 141)
-            iconId in 15..23 -> Color.rgb(45, 194, 112)
-            else -> Color.rgb(238, 242, 247)
-        }
-        laneIconPaint.colorFilter =
-            PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
         canvas.drawBitmap(
             bitmap,
             null,
@@ -552,7 +543,6 @@ private class CompanionDashboardView(context: Context) : View(context) {
             ),
             laneIconPaint
         )
-        laneIconPaint.colorFilter = null
     }
 
     private fun drawDistance(canvas: Canvas) {

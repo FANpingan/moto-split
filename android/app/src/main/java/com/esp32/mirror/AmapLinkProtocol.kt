@@ -132,14 +132,18 @@ object AmapLinkFrameParser {
             )
         }
         val laneCount = value.laneCount.coerceAtMost(16)
-        val laneIconIds = (0 until laneCount).map { index ->
-            value.backLane.getOrNull(index) ?: -1
-        }
         val recommendedIndices = value.optimalLane
             .take(laneCount)
             .mapIndexedNotNull { index, recommendation ->
                 index.takeIf { recommendation != 255 }
             }
+        val laneIconIds = (0 until laneCount).map { index ->
+            resolveLaneIconId(
+                backIcon = value.backLane.getOrNull(index) ?: -1,
+                foregroundIcon = value.frontLane.getOrNull(index) ?: -1,
+                recommended = index in recommendedIndices
+            )
+        }
         val selectedIndex = recommendedIndices.firstOrNull() ?: -1
         return current.copy(
             laneGuidance = listOf(
@@ -159,6 +163,81 @@ object AmapLinkFrameParser {
             updatedAtElapsedMs = nowElapsedMs,
             dataValid = true
         )
+    }
+
+    /**
+     * 0-14 are the gray source shapes, 15-29 are the white shapes, and
+     * 30-48 are official mixed foreground/background states. For LinkSDK,
+     * backLane carries the shape and frontLane carries the foreground turn.
+     */
+    private fun resolveLaneIconId(
+        backIcon: Int,
+        foregroundIcon: Int,
+        recommended: Boolean
+    ): Int {
+        if (backIcon !in 0..48 || backIcon in 30..48) return backIcon
+        val base = when (backIcon) {
+            in 0..29 -> backIcon % 15
+            else -> backIcon
+        }
+        if (foregroundIcon !in 0..12) {
+            return if (recommended) 15 + base else backIcon
+        }
+        return when (base) {
+            0 -> 15
+            1 -> 16
+            2 -> when (foregroundIcon) {
+                0 -> 30
+                1 -> 31
+                2 -> 17
+                else -> 17
+            }
+            3 -> 18
+            4 -> when (foregroundIcon) {
+                0 -> 32
+                3 -> 33
+                4 -> 19
+                else -> 19
+            }
+            5 -> 20
+            6 -> when (foregroundIcon) {
+                1 -> 34
+                3 -> 35
+                6 -> 21
+                else -> 21
+            }
+            7 -> when (foregroundIcon) {
+                0 -> 36
+                1 -> 37
+                3 -> 38
+                7 -> 22
+                else -> 22
+            }
+            8 -> 23
+            9 -> when (foregroundIcon) {
+                0 -> 39
+                5, 8 -> 40
+                else -> 24
+            }
+            10 -> when (foregroundIcon) {
+                0 -> 41
+                5, 8 -> 42
+                else -> 25
+            }
+            11 -> when (foregroundIcon) {
+                1 -> 43
+                5, 8 -> 44
+                else -> 26
+            }
+            12 -> when (foregroundIcon) {
+                3 -> 45
+                5, 8 -> 46
+                else -> 27
+            }
+            13 -> 28
+            14 -> 29
+            else -> backIcon
+        }
     }
 
     fun stateForTrafficSummary(

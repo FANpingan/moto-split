@@ -110,7 +110,7 @@ class AmapLinkFrameParserTest {
 
         val lane = state.laneGuidance.single()
         assertTrue(lane.laneDirections.isEmpty())
-        assertEquals(listOf(2, 2, 0), lane.laneIconIds)
+        assertEquals(listOf(17, 17, 15), lane.laneIconIds)
         assertEquals(listOf(0, 1), lane.recommendedIndices)
         assertEquals(0, lane.selectedIndex)
     }
@@ -132,7 +132,7 @@ class AmapLinkFrameParserTest {
 
         assertTrue(state.laneGuidance.single().laneDirections.isEmpty())
         assertEquals(
-            listOf(2, 0, 0, 3),
+            listOf(30, 15, 15, 3),
             state.laneGuidance.single().laneIconIds
         )
         assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
@@ -155,7 +155,7 @@ class AmapLinkFrameParserTest {
 
         assertTrue(state.laneGuidance.single().laneDirections.isEmpty())
         assertEquals(
-            listOf(5, 0, 0, 17),
+            listOf(5, 15, 15, 17),
             state.laneGuidance.single().laneIconIds
         )
         assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
@@ -199,6 +199,29 @@ class AmapLinkFrameParserTest {
         )
 
         assertTrue(state.laneGuidance.single().recommendedIndices.isEmpty())
+    }
+
+    @Test
+    fun resolvesOfficialMixedForegroundLaneStates() {
+        fun icons(back: List<Int>, front: List<Int>): List<Int> =
+            AmapLinkFrameParser.stateForLanes(
+                AmapLinkLaneInfo(
+                    laneCount = back.size,
+                    backLane = back,
+                    backLaneType = List(back.size) { 0 },
+                    frontLane = front,
+                    frontLaneType = List(front.size) { 0 },
+                    optimalLane = List(back.size) { 255 }
+                ),
+                NavigationState(),
+                5_000L
+            ).laneGuidance.single().laneIconIds
+
+        assertEquals(listOf(32), icons(listOf(4), listOf(0)))
+        assertEquals(listOf(33), icons(listOf(4), listOf(3)))
+        assertEquals(listOf(36), icons(listOf(7), listOf(0)))
+        assertEquals(listOf(30), icons(listOf(17), listOf(0)))
+        assertEquals(listOf(36), icons(listOf(22), listOf(0)))
     }
 
     @Test
