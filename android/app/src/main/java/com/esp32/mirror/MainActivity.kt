@@ -137,7 +137,8 @@ class MainActivity : Activity() {
         val root: LinearLayout,
         val icon: TextView,
         val label: TextView,
-        val title: String
+        val title: String,
+        val pageIndex: Int
     )
 
     @Suppress("DEPRECATION")
@@ -255,17 +256,17 @@ class MainActivity : Activity() {
             }
         }
         navItems = listOf(
-            "⌂" to "首页",
-            "◉" to "设备",
-            "▣" to "取景",
-            "•••" to "更多"
-        ).mapIndexed { index, (iconText, title) ->
+            Triple("⌂", "首页", 0),
+            Triple("◉", "设备", 1),
+            Triple("▣", "取景", 2),
+            Triple("•••", "更多", 4)
+        ).map { (iconText, title, pageIndex) ->
             val itemRoot = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(dp(6), dp(5), dp(6), dp(5))
                 isClickable = true
-                setOnClickListener { switchPage(index) }
+                setOnClickListener { switchPage(pageIndex) }
             }
             val icon = TextView(this).apply {
                 text = iconText
@@ -282,7 +283,7 @@ class MainActivity : Activity() {
             itemRoot.addView(icon)
             itemRoot.addView(label)
             bar.addView(itemRoot, LinearLayout.LayoutParams(0, dp(62), 1f))
-            NavItem(itemRoot, icon, label, title)
+            NavItem(itemRoot, icon, label, title, pageIndex)
         }
         return bar
     }
@@ -292,6 +293,7 @@ class MainActivity : Activity() {
             buildHomePage(),
             buildDevicePage(prefs),
             buildViewportPage(),
+            buildNavigationMonitorPage(),
             buildMorePage()
         )
     }
@@ -1314,8 +1316,8 @@ class MainActivity : Activity() {
                 page.visibility = View.GONE
             }
         }
-        navItems.forEachIndexed { navIndex, item ->
-            val selected = navIndex == index
+        navItems.forEach { item ->
+            val selected = item.pageIndex == index
             item.icon.setTextColor(if (selected) UiTheme.CYAN else UiTheme.MUTED)
             item.label.setTextColor(if (selected) UiTheme.CYAN else UiTheme.MUTED)
             item.root.background = if (selected) {
@@ -1328,7 +1330,8 @@ class MainActivity : Activity() {
             }
         }
         if (previous != index) {
-            window.decorView.announceForAccessibility(navItems[index].title)
+            navItems.firstOrNull { it.pageIndex == index }
+                ?.let { window.decorView.announceForAccessibility(it.title) }
         }
     }
 
