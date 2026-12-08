@@ -274,7 +274,23 @@ class AmapLinkNavigationProvider(
                         frame.value,
                         current,
                         now
-                    )
+                    ).also {
+                        val lanes = it.laneGuidance.firstOrNull()
+                        Log.i(
+                            "AmapLaneRaw",
+                            "laneCount=${frame.value.laneCount} " +
+                                "backLane=${frame.value.backLane} " +
+                                "backLaneType=${frame.value.backLaneType} " +
+                                "frontLane=${frame.value.frontLane} " +
+                                "frontLaneType=${frame.value.frontLaneType} " +
+                                "optimalLane=${frame.value.optimalLane}"
+                        )
+                        Log.i(
+                            "AmapLaneMap",
+                            "lanes=${lanes?.laneDirections} " +
+                                "recommended=${lanes?.recommendedIndices}"
+                        )
+                    }
                 is AmapLinkFrame.LocationSpeed ->
                     AmapLinkFrameParser.stateForLocationSpeed(
                         frame.speedKph,

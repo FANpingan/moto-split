@@ -138,8 +138,7 @@ object AmapLinkFrameParser {
                 value.frontLane.getOrNull(index)
             )
                 .filterNotNull()
-                .map(::mapLaneDirectionCode)
-                .filter { it != NavigationUpdate.DIRECTION_UNKNOWN }
+                .flatMap(::mapLaneDirectionCodes)
                 .distinct()
                 .toList()
         }
@@ -240,15 +239,23 @@ object AmapLinkFrameParser {
         else -> NavigationUpdate.DIRECTION_UNKNOWN
     }
 
-    private fun mapLaneDirectionCode(code: Int): Int = when (code) {
-        1, 9, 19, 20 -> NavigationUpdate.DIRECTION_STRAIGHT
-        2 -> NavigationUpdate.DIRECTION_LEFT
-        3 -> NavigationUpdate.DIRECTION_RIGHT
-        4 -> NavigationUpdate.DIRECTION_SLIGHT_LEFT
-        5 -> NavigationUpdate.DIRECTION_SLIGHT_RIGHT
-        6, 8 -> NavigationUpdate.DIRECTION_UTURN
-        7 -> NavigationUpdate.DIRECTION_ARRIVE
-        else -> NavigationUpdate.DIRECTION_UNKNOWN
+    /**
+     * LinkSDK lane arrays use lane-arrow codes, not ManeuverIconID values.
+     * The values below were matched against the lane bar rendered by Amap on
+     * the same frame. 9 is a combined arrow, so one code can yield two
+     * directions.
+     */
+    private fun mapLaneDirectionCodes(code: Int): List<Int> = when (code) {
+        0 -> listOf(NavigationUpdate.DIRECTION_STRAIGHT)
+        1 -> listOf(NavigationUpdate.DIRECTION_LEFT)
+        2, 9 -> listOf(
+            NavigationUpdate.DIRECTION_LEFT,
+            NavigationUpdate.DIRECTION_STRAIGHT
+        )
+        3 -> listOf(NavigationUpdate.DIRECTION_RIGHT)
+        5 -> listOf(NavigationUpdate.DIRECTION_UTURN)
+        17 -> listOf(NavigationUpdate.DIRECTION_RIGHT)
+        else -> emptyList()
     }
 
     private fun sanitizeRoad(raw: String?): String =

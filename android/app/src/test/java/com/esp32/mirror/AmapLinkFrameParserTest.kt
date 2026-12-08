@@ -111,17 +111,78 @@ class AmapLinkFrameParserTest {
         val lane = state.laneGuidance.single()
         assertEquals(
             listOf(
-                listOf(NavigationUpdate.DIRECTION_LEFT),
                 listOf(
                     NavigationUpdate.DIRECTION_LEFT,
                     NavigationUpdate.DIRECTION_STRAIGHT
                 ),
-                listOf(NavigationUpdate.DIRECTION_RIGHT)
+                listOf(
+                    NavigationUpdate.DIRECTION_LEFT,
+                    NavigationUpdate.DIRECTION_STRAIGHT
+                ),
+                listOf(
+                    NavigationUpdate.DIRECTION_STRAIGHT,
+                    NavigationUpdate.DIRECTION_RIGHT
+                )
             ),
             lane.laneDirections
         )
         assertEquals(listOf(0, 1), lane.recommendedIndices)
         assertEquals(0, lane.selectedIndex)
+    }
+
+    @Test
+    fun mapsLinkSdkLaneCodesFromLiveAmapComparison() {
+        val state = AmapLinkFrameParser.stateForLanes(
+            AmapLinkLaneInfo(
+                laneCount = 4,
+                backLane = listOf(2, 0, 0, 3),
+                backLaneType = listOf(0, 0, 0, 0),
+                frontLane = listOf(0, 0, 0, 255),
+                frontLaneType = listOf(0, 0, 0, 255),
+                optimalLane = listOf(255, 255, 255, 255)
+            ),
+            NavigationState(),
+            5_000L
+        )
+
+        assertEquals(
+            listOf(
+                listOf(
+                    NavigationUpdate.DIRECTION_LEFT,
+                    NavigationUpdate.DIRECTION_STRAIGHT
+                ),
+                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                listOf(NavigationUpdate.DIRECTION_RIGHT)
+            ),
+            state.laneGuidance.single().laneDirections
+        )
+    }
+
+    @Test
+    fun mapsLiveUturnAndRightwardLaneCodes() {
+        val state = AmapLinkFrameParser.stateForLanes(
+            AmapLinkLaneInfo(
+                laneCount = 4,
+                backLane = listOf(5, 0, 0, 17),
+                backLaneType = listOf(0, 0, 0, 0),
+                frontLane = listOf(255, 0, 0, 255),
+                frontLaneType = listOf(255, 0, 0, 255),
+                optimalLane = listOf(255, 255, 255, 255)
+            ),
+            NavigationState(),
+            5_000L
+        )
+
+        assertEquals(
+            listOf(
+                listOf(NavigationUpdate.DIRECTION_UTURN),
+                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                listOf(NavigationUpdate.DIRECTION_STRAIGHT),
+                listOf(NavigationUpdate.DIRECTION_RIGHT)
+            ),
+            state.laneGuidance.single().laneDirections
+        )
     }
 
     @Test
