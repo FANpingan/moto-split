@@ -18,45 +18,42 @@ import android.widget.TextView
 import kotlin.math.roundToInt
 
 object UiTheme {
-    val BACKGROUND_TOP = Color.rgb(7, 20, 38)
-    val BACKGROUND_BOTTOM = Color.rgb(2, 7, 16)
-    val SURFACE = Color.rgb(13, 29, 50)
-    val SURFACE_RAISED = Color.rgb(18, 43, 70)
-    val BORDER = Color.rgb(29, 70, 102)
-    val CYAN = Color.rgb(57, 217, 255)
-    val BLUE = Color.rgb(53, 132, 255)
-    val GREEN = Color.rgb(82, 229, 167)
-    val AMBER = Color.rgb(255, 200, 87)
-    val RED = Color.rgb(255, 107, 122)
-    val TEXT = Color.rgb(242, 250, 255)
-    val TEXT_SECONDARY = Color.rgb(164, 190, 211)
-    val MUTED = Color.rgb(132, 157, 180)
+    val BACKGROUND_TOP = Color.rgb(16, 18, 24)
+    val BACKGROUND_BOTTOM = Color.rgb(16, 18, 24)
+    val SURFACE = Color.rgb(27, 30, 39)
+    val SURFACE_RAISED = Color.rgb(38, 43, 54)
+    val BORDER = Color.rgb(48, 55, 69)
+    val CYAN = Color.rgb(142, 197, 255)
+    val BLUE = Color.rgb(49, 123, 230)
+    val GREEN = Color.rgb(142, 218, 167)
+    val AMBER = Color.rgb(242, 205, 118)
+    val RED = Color.rgb(240, 121, 145)
+    val TEXT = Color.rgb(241, 243, 250)
+    val TEXT_SECONDARY = Color.rgb(186, 194, 212)
+    val MUTED = Color.rgb(139, 147, 167)
 
     fun background(): GradientDrawable = GradientDrawable(
         GradientDrawable.Orientation.TOP_BOTTOM,
         intArrayOf(BACKGROUND_TOP, BACKGROUND_BOTTOM)
     )
 
-    fun card(context: Context, radiusDp: Int = 22): GradientDrawable =
+    fun card(context: Context, radiusDp: Int = 25): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(context, radiusDp).toFloat()
-            setColor(Color.argb(242, Color.red(SURFACE), Color.green(SURFACE), Color.blue(SURFACE)))
-            setStroke(dp(context, 1), BORDER)
+            setColor(SURFACE)
         }
 
     fun field(context: Context): GradientDrawable = GradientDrawable().apply {
-        cornerRadius = dp(context, 14).toFloat()
+        cornerRadius = dp(context, 12).toFloat()
         setColor(SURFACE_RAISED)
-        setStroke(dp(context, 1), Color.rgb(38, 86, 120))
+        setStroke(dp(context, 1), BORDER)
     }
 
     fun primaryButton(context: Context, button: Button) {
-        val content = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(Color.rgb(12, 143, 176), Color.rgb(35, 103, 224))
-        ).apply {
-            cornerRadius = dp(context, 16).toFloat()
+        val content = GradientDrawable().apply {
+            cornerRadius = dp(context, 22).toFloat()
+            setColor(CYAN)
         }
         button.background =
             if (Build.VERSION.SDK_INT >= 21) {
@@ -68,7 +65,7 @@ object UiTheme {
             } else {
                 content
             }
-        button.setTextColor(Color.WHITE)
+        button.setTextColor(Color.rgb(5, 47, 96))
         button.textSize = 15f
         button.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         button.isAllCaps = false
@@ -77,11 +74,15 @@ object UiTheme {
     }
 
     fun secondaryButton(context: Context, button: Button) {
-        button.background = GradientDrawable().apply {
-            cornerRadius = dp(context, 14).toFloat()
+        val content = GradientDrawable().apply {
+            cornerRadius = dp(context, 18).toFloat()
             setColor(SURFACE_RAISED)
-            setStroke(dp(context, 1), BORDER)
         }
+        button.background = RippleDrawable(
+            ColorStateList.valueOf(Color.argb(45, 255, 255, 255)),
+            content,
+            null
+        )
         button.setTextColor(TEXT)
         button.textSize = 14f
         button.isAllCaps = false
@@ -127,18 +128,17 @@ object UiTheme {
     fun sectionTitle(context: Context, text: String): TextView =
         TextView(context).apply {
             this.text = text
-            setTextColor(CYAN)
+            setTextColor(TEXT_SECONDARY)
             textSize = 13f
-            letterSpacing = 0.12f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(dp(context, 2), dp(context, 4), 0, dp(context, 10))
+            setPadding(dp(context, 2), 0, 0, dp(context, 10))
         }
 
     fun body(context: Context, text: String, color: Int = TEXT_SECONDARY): TextView =
         TextView(context).apply {
             this.text = text
             setTextColor(color)
-            textSize = 13f
+            textSize = 14f
             setLineSpacing(dp(context, 2).toFloat(), 1f)
         }
 
@@ -146,7 +146,7 @@ object UiTheme {
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = card(context)
-            setPadding(dp(context, 16), dp(context, 16), dp(context, 16), dp(context, 16))
+            setPadding(dp(context, 18), dp(context, 18), dp(context, 18), dp(context, 18))
             addView(sectionTitle(context, title))
         }
     }
@@ -166,7 +166,7 @@ object UiTheme {
 
     private fun fieldDrawable(context: Context): GradientDrawable =
         GradientDrawable().apply {
-            cornerRadius = dp(context, 14).toFloat()
+            cornerRadius = dp(context, 12).toFloat()
             setColor(SURFACE_RAISED)
             setStroke(dp(context, 1), BORDER)
         }

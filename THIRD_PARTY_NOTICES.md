@@ -1,17 +1,12 @@
 # Third-Party Notices
 
-## Navi-Link lane icons
+## CarWithin UI reference
 
-The `lane_pdf_0.png` through `lane_pdf_48.png` lane icon states used by
-`moto助手` are converted from the Navi-Link project:
+The support, coffee and about page interaction patterns and the dark grouped
+settings visual language were studied from CarWithin:
 
-https://github.com/shuhao1022/Navi-Link
+https://github.com/xmz28/CarWithin
 
-The copyright holder has granted permission to convert and integrate these
-icons into the noncommercial version of `moto助手`. The permission covers the
-complete lane icons, including their compound turn and U-turn forms. The icons
-must not be treated as an independent reusable asset outside that permission.
-
-The conversion is performed by `tools/convert_lane_icons.ps1`. It preserves each
-icon's alpha geometry, maps the source background direction to white and the
-foreground direction to green, and does not combine or synthesize lane types.
+CarWithin is licensed under AGPL-3.0. `moto助手` uses an independently written
+Android View implementation; no CarWithin source files are copied into this
+project.

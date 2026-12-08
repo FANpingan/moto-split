@@ -1,4 +1,4 @@
-# moto助手 v1.48.0 至 v1.49.1 交接记录
+# moto助手 v1.48.0 至 v1.50.0 交接记录
 
 更新日期：2026-12-08
 
@@ -67,8 +67,8 @@
 
 ## v1.49.0 / v1.49.1 官方完整车道图标
 
-- 已获得版权方授权，可将 Navi-Link 的 `lane_pdf_0–23.png` 转换并集成到
-  `moto助手` 非商业版本；授权记录见 `THIRD_PARTY_NOTICES.md`。
+- Navi-Link 车道图标用于 `moto助手` 非商业版本；App 的第三方许可页不单独
+  展示该项声明，技术来源和转换规则保留在内部车道图标文档中。
 - `backLane` 数值直接作为 `lane_pdf_{N}` 图标编号，不再解释为多个方向后
   手工拼接。
 - 0–48 资源均转换为 53×70 透明状态图标，保留原始 alpha 轮廓；ESP32 最终
@@ -100,14 +100,35 @@
   亮屏后恢复手机画面。
 - 再次点击首页“开始传屏”会重新请求系统录屏授权。
 
+## v1.50.0 界面与支持页
+
+- 底部主导航由五项改为四项：首页、设备、取景、更多；导航监看页不再创建。
+- 第二页保留画面质量、权限和传屏操作，隐藏连接参数卡片；地址与端口仍沿用
+  已保存配置。
+- 更多页删除原有开放热点、兼容性和关于说明，只保留 CarWithin 风格的“支持”
+  分组：关注作者、请我喝杯咖啡、关于。
+- 关注作者打开抖音链接并显示抖音号。
+- 咖啡页采用说明卡和微信/支付宝双赞赏卡的布局，支持查看完整收款码和保存到相册。
+- 关于页采用居中品牌卡、项目与支持分组、第三方许可入口和版权信息。
+- App 主题改为 CarWithin 风格的深色配色、25 dp 分组卡片、低对比描边、
+  扁平浅蓝主按钮和彩色设置图标。
+
+界面检查：
+
+![新版首页](screenshots/home-v1.50.png)
+
+![新版设备页](screenshots/device-v1.50.png)
+
+![新版赞赏页](screenshots/coffee-v1.50.png)
+
 ## 构建与验证
 
-- Android：`1.49.1`，versionCode 68。
+- Android：`1.50.0`，versionCode 69。
 - Android 单元测试：81，0 failures，0 errors。
-- Android Lint：0 errors，78 个既有样式/本地化警告。
-- APK：`moto-assistant-debug.apk`，1,424,712 bytes。
+- Android Lint：0 errors，82 个既有样式/本地化警告。
+- APK：`moto-assistant-debug.apk`，1,429,704 bytes。
 - APK SHA-256：
-  `A53A1CD8964114C198B26CB1113A214B53659FF635F3F71FB263D95B1ADE899B`
+  `72163F953735B620365DA97B92B1D9760C94F56C1609D1D765305107C560C17A`
 - 已在 HONOR PPG-AN00（Android 17）覆盖安装并启动。
 - 冷启动确认自动出现系统录屏授权框；授权后 `MirrorService` 与
   `NavigationCaptureService` 同时作为前台服务运行。

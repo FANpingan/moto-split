@@ -4,8 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
+import android.app.Dialog
 import android.content.ContentValues
 import android.content.res.Configuration
 import android.content.Intent
@@ -15,6 +14,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.RippleDrawable
 import android.media.MediaScannerConnection
 import android.media.projection.MediaProjectionManager
 import android.media.projection.MediaProjectionConfig
@@ -221,10 +222,10 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         })
         titles.addView(TextView(this).apply {
-            text = "SMART VIEWPORT"
-            setTextColor(UiTheme.CYAN)
-            textSize = 9f
-            letterSpacing = 0.16f
+            text = "WIRELESS COMPANION"
+            setTextColor(UiTheme.MUTED)
+            textSize = 9.5f
+            letterSpacing = 0.08f
         })
         bar.addView(titles, LinearLayout.LayoutParams(
             0,
@@ -249,7 +250,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(6), dp(10), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(8, 20, 34))
+                setColor(UiTheme.SURFACE)
                 setStroke(dp(1), UiTheme.BORDER)
             }
         }
@@ -257,7 +258,6 @@ class MainActivity : Activity() {
             "⌂" to "首页",
             "◉" to "设备",
             "▣" to "取景",
-            "➤" to "导航",
             "•••" to "更多"
         ).mapIndexed { index, (iconText, title) ->
             val itemRoot = LinearLayout(this).apply {
@@ -281,7 +281,7 @@ class MainActivity : Activity() {
             }
             itemRoot.addView(icon)
             itemRoot.addView(label)
-            bar.addView(itemRoot, LinearLayout.LayoutParams(0, dp(56), 1f))
+            bar.addView(itemRoot, LinearLayout.LayoutParams(0, dp(62), 1f))
             NavItem(itemRoot, icon, label, title)
         }
         return bar
@@ -292,7 +292,6 @@ class MainActivity : Activity() {
             buildHomePage(),
             buildDevicePage(prefs),
             buildViewportPage(),
-            buildNavigationMonitorPage(),
             buildMorePage()
         )
     }
@@ -300,18 +299,18 @@ class MainActivity : Activity() {
     private fun page(title: String, subtitle: String): Pair<ScrollView, LinearLayout> {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(18))
+            setPadding(dp(20), dp(8), dp(20), dp(22))
             addView(TextView(this@MainActivity).apply {
                 text = title
                 setTextColor(UiTheme.TEXT)
-                textSize = 24f
+                textSize = 30f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             })
             addView(TextView(this@MainActivity).apply {
                 text = subtitle
                 setTextColor(UiTheme.MUTED)
                 textSize = 12f
-                setPadding(0, dp(2), 0, dp(12))
+                setPadding(0, dp(4), 0, dp(18))
             })
         }
         return ScrollView(this).apply {
@@ -325,13 +324,10 @@ class MainActivity : Activity() {
         val (page, content) = page("控制中心", "设备状态与常用操作")
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(18))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(14, 59, 77), Color.rgb(14, 27, 63))
-            ).apply {
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), Color.rgb(35, 110, 137))
+            setPadding(dp(22), dp(20), dp(22), dp(20))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(UiTheme.SURFACE_RAISED)
             }
         }
         homeBadge = TextView(this).apply {
@@ -446,6 +442,7 @@ class MainActivity : Activity() {
         }
         UiTheme.styleField(this, port)
         deviceCard.addView(port, matchWrap().apply { topMargin = dp(8) })
+        deviceCard.visibility = View.GONE
         content.addView(deviceCard, cardParams())
 
         val qualityCard = UiTheme.cardLayout(this, "画面与传输")
@@ -743,96 +740,402 @@ class MainActivity : Activity() {
     }
 
     private fun buildMorePage(): View {
-        val (page, content) = page("更多", "关注、赞赏与使用说明")
-        val follow = UiTheme.cardLayout(this, "关注 moto助手")
-        follow.addView(UiTheme.body(
-            this,
-            "抖音号  $DOUYIN_ID\n" +
-                "通过作者分享链接打开抖音，查看最新作品与更新。"
-        ))
-        follow.addView(Button(this).apply {
-            text = "打开抖音关注页"
-            setOnClickListener { openDouyinProfile() }
-        }.also { UiTheme.primaryButton(this, it) }, matchWrap().apply {
-            topMargin = dp(12)
-        })
-        follow.addView(Button(this).apply {
-            text = "复制抖音号"
-            setOnClickListener {
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("抖音号", DOUYIN_ID))
-                Toast.makeText(this@MainActivity, "抖音号已复制", Toast.LENGTH_SHORT).show()
-            }
-        }.also { UiTheme.secondaryButton(this, it) }, matchWrap().apply {
-            topMargin = dp(8)
-        })
-        content.addView(follow, cardParams())
-
-        val support = UiTheme.cardLayout(this, "赞赏与支持")
-        support.addView(UiTheme.body(
-            this,
-            "赞赏完全自愿，感谢每一份心意。点击按钮可查看并保存收款码。"
-        ))
-        support.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(Button(this@MainActivity).apply {
-                text = "微信赞赏码"
-                setOnClickListener {
-                    showPaymentCode(
-                        "微信赞赏码",
-                        R.drawable.wechat_support_qr,
-                        "wechat-support"
-                    )
-                }
-            }.also { UiTheme.primaryButton(this@MainActivity, it) }, matchWrap().apply {
-                topMargin = dp(12)
-            })
-            addView(Button(this@MainActivity).apply {
-                text = "支付宝收款码"
-                setOnClickListener {
-                    showPaymentCode(
-                        "支付宝收款码",
-                        R.drawable.alipay_support_qr,
-                        "alipay-support"
-                    )
-                }
-            }.also { UiTheme.secondaryButton(this@MainActivity, it) }, matchWrap().apply {
-                topMargin = dp(8)
-            })
-        }, matchWrap())
-        content.addView(support, cardParams())
-
-        val about = UiTheme.cardLayout(this, "关于 moto助手")
-        val appVersion = runCatching {
+        val (page, content) = page("更多", "关注、赞赏与关于")
+        val group = supportGroup("支持")
+        val card = supportCard(group)
+        val version = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: ""
-        about.addView(UiTheme.body(
-            this,
-            "版本 $appVersion\n" +
-                "ESP32-C3 无线显示、导航监看与智能取景控制端\n\n" +
-                "Copyright © 2026 FANpingan\n" +
-                "PolyForm Noncommercial License 1.0.0"
-        ))
-        content.addView(about, cardParams())
-
-        val security = UiTheme.cardLayout(this, "开放热点提示")
-        security.addView(UiTheme.body(
-            this,
-            "当前热点 xshixiong 为开放网络，无连接密码。\n" +
-                "建议仅在可信环境中使用；开放热点不提供链路加密保护。",
-            UiTheme.AMBER
-        ))
-        content.addView(security, cardParams())
-
-        val guide = UiTheme.cardLayout(this, "兼容性")
-        guide.addView(UiTheme.body(
-            this,
-            "Android 14 及以上会在启动时显示系统录屏授权框；moto助手会锁定"
-                + "“整个屏幕”，单个应用选项由系统禁用。\n"
-                + "自动切换应用配置需要开启“远程触控与前台应用识别”无障碍服务。"
-        ))
-        content.addView(guide, cardParams())
+        }.getOrNull().orEmpty()
+        supportSettingRow(
+            card = card,
+            iconText = "♥",
+            accent = Color.rgb(186, 54, 80),
+            label = "关注作者",
+            detail = "抖音 · $DOUYIN_ID",
+            external = true
+        ) {
+            openDouyinProfile()
+        }
+        supportRule(card)
+        supportSettingRow(
+            card = card,
+            iconText = "☕",
+            accent = Color.rgb(185, 80, 13),
+            label = "请我喝杯咖啡",
+            detail = "微信 / 支付宝"
+        ) {
+            showSupportCoffee()
+        }
+        supportRule(card)
+        supportSettingRow(
+            card = card,
+            iconText = "ⓘ",
+            accent = Color.rgb(49, 123, 230),
+            label = "关于 moto助手",
+            detail = version
+        ) {
+            showSupportAbout(version)
+        }
+        content.addView(group, cardParams())
         return page
+    }
+
+    private fun supportGroup(title: String? = null): LinearLayout {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        if (!title.isNullOrBlank()) {
+            root.addView(TextView(this).apply {
+                text = title
+                setTextColor(UiTheme.TEXT_SECONDARY)
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(18), 0, dp(18), dp(7))
+            })
+        }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.card(this@MainActivity)
+        }, matchWrap())
+        root.tag = root.getChildAt(root.childCount - 1)
+        return root
+    }
+
+    private fun supportCard(group: LinearLayout): LinearLayout =
+        group.tag as LinearLayout
+
+    private fun supportSettingRow(
+        card: LinearLayout,
+        iconText: String,
+        accent: Int,
+        label: String,
+        detail: String? = null,
+        external: Boolean = false,
+        onClick: () -> Unit
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            minimumHeight = dp(56)
+            isClickable = true
+            background = RippleDrawable(
+                android.content.res.ColorStateList.valueOf(
+                    Color.argb(45, 255, 255, 255)
+                ),
+                GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                },
+                null
+            )
+            setOnClickListener { onClick() }
+        }
+        row.addView(TextView(this).apply {
+            text = iconText
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            background = GradientDrawable().apply {
+                cornerRadius = dp(7).toFloat()
+                setColor(accent)
+            }
+        }, LinearLayout.LayoutParams(dp(29), dp(29)).apply {
+            marginEnd = dp(12)
+        })
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        texts.addView(TextView(this).apply {
+            text = label
+            setTextColor(UiTheme.TEXT)
+            textSize = 16f
+        })
+        if (!detail.isNullOrBlank()) {
+            texts.addView(TextView(this).apply {
+                text = detail
+                setTextColor(UiTheme.TEXT_SECONDARY)
+                textSize = 12f
+                setPadding(0, dp(1), 0, 0)
+                maxLines = 1
+            })
+        }
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(this).apply {
+            text = if (external) "↗" else "›"
+            setTextColor(UiTheme.TEXT_SECONDARY)
+            textSize = if (external) 17f else 25f
+            gravity = Gravity.CENTER
+        })
+        card.addView(row, matchWrap())
+    }
+
+    private fun supportRule(card: LinearLayout) {
+        card.addView(View(this).apply {
+            setBackgroundColor(UiTheme.BORDER)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(1)
+        ).apply {
+            marginStart = dp(59)
+            marginEnd = dp(18)
+        })
+    }
+
+    private fun showSupportAbout(version: String) {
+        val packageInfo = runCatching {
+            packageManager.getPackageInfo(packageName, 0)
+        }.getOrNull()
+        val versionCode = if (Build.VERSION.SDK_INT >= 28) {
+            packageInfo?.longVersionCode ?: 0L
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo?.versionCode?.toLong() ?: 0L
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(26), dp(24), dp(26))
+            background = UiTheme.card(this@MainActivity)
+        }
+        brand.addView(ImageView(this@MainActivity).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "moto助手图标"
+        }, LinearLayout.LayoutParams(dp(76), dp(76)))
+        brand.addView(TextView(this@MainActivity).apply {
+            text = "moto助手"
+            setTextColor(UiTheme.TEXT)
+            textSize = 24f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(0, dp(10), 0, 0)
+        })
+        brand.addView(TextView(this@MainActivity).apply {
+            text = "版本 $version（$versionCode）"
+            setTextColor(UiTheme.TEXT_SECONDARY)
+            textSize = 13f
+            setPadding(0, dp(4), 0, 0)
+        })
+        brand.addView(TextView(this@MainActivity).apply {
+            text = "ESP32-C3 无线显示、导航副屏与智能取景控制端"
+            setTextColor(UiTheme.TEXT_SECONDARY)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(10), dp(8), 0)
+        })
+        content.addView(brand, cardParams())
+
+        val group = supportGroup("项目与支持")
+        val card = supportCard(group)
+        supportSettingRow(
+            card,
+            "♥",
+            Color.rgb(186, 54, 80),
+            "关注作者",
+            "抖音 · $DOUYIN_ID",
+            external = true
+        ) {
+            openDouyinProfile()
+        }
+        supportRule(card)
+        supportSettingRow(
+            card,
+            "☕",
+            Color.rgb(185, 80, 13),
+            "赞赏与支持",
+            "微信 / 支付宝"
+        ) {
+            showSupportCoffee()
+        }
+        supportRule(card)
+        supportSettingRow(
+            card,
+            "©",
+            Color.rgb(120, 110, 180),
+            "第三方许可",
+            "非商业许可与车道图标授权"
+        ) {
+            showThirdPartyNotices()
+        }
+        content.addView(group, cardParams())
+        content.addView(TextView(this).apply {
+            text = "Copyright © 2026 FANpingan"
+            setTextColor(UiTheme.MUTED)
+            textSize = 12f
+            setPadding(dp(8), 0, dp(8), dp(4))
+        }, matchWrap())
+        showSupportDialog("关于", content)
+    }
+
+    private fun showSupportCoffee() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val intro = UiTheme.cardLayout(this, "感谢你的支持")
+        intro.addView(UiTheme.body(
+            this,
+            "赞赏完全自愿，感谢每一份心意。所有支持都会用于项目的持续开发与维护。"
+        ))
+        content.addView(intro, cardParams())
+
+        val payments = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        payments.addView(
+            supportPaymentCard(
+                title = "微信赞赏",
+                resource = R.drawable.wechat_support_qr,
+                fileName = "wechat-support",
+                accent = Color.rgb(23, 67, 45),
+                contentColor = UiTheme.GREEN
+            ),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        payments.addView(View(this), LinearLayout.LayoutParams(dp(12), 1))
+        payments.addView(
+            supportPaymentCard(
+                title = "支付宝",
+                resource = R.drawable.alipay_support_qr,
+                fileName = "alipay-support",
+                accent = Color.rgb(22, 52, 83),
+                contentColor = Color.rgb(211, 232, 255)
+            ),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        content.addView(payments, matchWrap().apply { bottomMargin = dp(22) })
+        content.addView(UiTheme.body(
+            this,
+            "长按或点击二维码可查看完整图片。保存后可在微信或支付宝的扫一扫中从相册选择。"
+        ).apply {
+            setPadding(dp(8), 0, dp(8), dp(4))
+            textSize = 12f
+        }, matchWrap())
+        showSupportDialog("请我喝杯咖啡", content)
+    }
+
+    private fun supportPaymentCard(
+        title: String,
+        resource: Int,
+        fileName: String,
+        accent: Int,
+        contentColor: Int
+    ): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(10), dp(14), dp(10), dp(14))
+            background = UiTheme.card(this@MainActivity, 25)
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            setTextColor(UiTheme.TEXT)
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+        })
+        card.addView(ImageView(this).apply {
+            setImageResource(resource)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            setBackgroundColor(Color.WHITE)
+            contentDescription = title
+            setOnClickListener {
+                showPaymentCode(title, resource, fileName)
+            }
+        }, LinearLayout.LayoutParams(dp(132), dp(132)).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(12)
+        })
+        card.addView(Button(this).apply {
+            text = "保存赞赏码"
+            isAllCaps = false
+            textSize = 13f
+            minHeight = dp(46)
+            setTextColor(contentColor)
+            background = RippleDrawable(
+                android.content.res.ColorStateList.valueOf(
+                    Color.argb(55, 255, 255, 255)
+                ),
+                GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(accent)
+                },
+                null
+            )
+            setOnClickListener {
+                saveQrToGallery(resource, fileName)
+            }
+        }, matchWrap())
+        return card
+    }
+
+    private fun showThirdPartyNotices() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val license = UiTheme.cardLayout(this, "moto助手")
+        license.addView(UiTheme.body(
+            this,
+            "PolyForm Noncommercial License 1.0.0\n"
+                + "Copyright © 2026 FANpingan\n\n"
+                + "本项目仅允许非商业用途。第三方组件和资源遵循各自声明。"
+        ))
+        content.addView(license, cardParams())
+        showSupportDialog("第三方许可", content)
+    }
+
+    private fun showSupportDialog(title: String, content: LinearLayout) {
+        val dialog = Dialog(this)
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(UiTheme.BACKGROUND_TOP)
+                setStroke(dp(1), UiTheme.BORDER)
+            }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(14), dp(10))
+        }
+        header.addView(TextView(this).apply {
+            text = title
+            setTextColor(UiTheme.TEXT)
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(TextView(this).apply {
+            text = "完成"
+            setTextColor(UiTheme.CYAN)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            isClickable = true
+            setOnClickListener { dialog.dismiss() }
+        })
+        shell.addView(header, matchWrap())
+        shell.addView(ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            addView(content.apply {
+                setPadding(dp(20), dp(8), dp(20), dp(24))
+            })
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+        dialog.setContentView(shell)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.94f).roundToInt(),
+            (resources.displayMetrics.heightPixels * 0.88f).roundToInt()
+        )
     }
 
     private fun openDouyinProfile() {
@@ -845,6 +1148,9 @@ class MainActivity : Activity() {
     }
 
     private fun showPaymentCode(title: String, resource: Int, fileName: String) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
         val image = ImageView(this).apply {
             setImageResource(resource)
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -853,34 +1159,37 @@ class MainActivity : Activity() {
             contentDescription = title
         }
         val frame = FrameLayout(this).apply {
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(UiTheme.SURFACE)
+            }
             addView(
                 image,
                 FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     minOf(
-                        dp(430),
-                        (resources.displayMetrics.heightPixels * 0.58f).roundToInt()
+                        dp(520),
+                        (resources.displayMetrics.heightPixels * 0.52f).roundToInt()
                     ),
                     Gravity.CENTER
                 )
             )
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(frame)
-            .setPositiveButton("保存到相册") { _, _ ->
+        content.addView(frame, cardParams())
+        content.addView(UiTheme.body(
+            this,
+            "保存后可在微信或支付宝的扫一扫中从相册选择。"
+        ).apply {
+            setPadding(dp(8), 0, dp(8), dp(12))
+        }, matchWrap())
+        content.addView(Button(this).apply {
+            text = "保存到相册"
+            setOnClickListener {
                 saveQrToGallery(resource, fileName)
             }
-            .setNegativeButton("关闭", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.window?.setLayout(
-                (resources.displayMetrics.widthPixels * 0.9f).roundToInt(),
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        dialog.show()
+        }.also { UiTheme.primaryButton(this, it) }, matchWrap())
+        showSupportDialog(title, content)
     }
 
     private fun saveQrToGallery(resource: Int, fileName: String) {
@@ -1012,7 +1321,7 @@ class MainActivity : Activity() {
             item.root.background = if (selected) {
                 GradientDrawable().apply {
                     cornerRadius = dp(15).toFloat()
-                    setColor(Color.rgb(11, 42, 62))
+                    setColor(UiTheme.SURFACE_RAISED)
                 }
             } else {
                 null
@@ -1965,7 +2274,7 @@ class MainActivity : Activity() {
 
     private fun cardParams(): LinearLayout.LayoutParams =
         matchWrap().apply {
-            bottomMargin = dp(14)
+            bottomMargin = dp(22)
         }
 
     private fun matchWrap(): LinearLayout.LayoutParams =
