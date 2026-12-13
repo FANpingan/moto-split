@@ -585,21 +585,26 @@ private class CompanionDashboardView(context: Context) : View(context) {
                 else -> Color.rgb(255, 180, 62)
             }
             val count = seconds.toString()
+            summaryPaint.textSize = 12.5f
             val countWidth = summaryPaint.measureText(count)
             val unitWidth = summaryPaint.measureText(" 秒")
-            val groupWidth = 8f + 5f + countWidth + unitWidth
+            val dotRadius = 5.2f
+            val dotGap = 7f
+            val groupWidth = dotRadius * 2f + dotGap + countWidth + unitWidth
             val left = (240f - groupWidth) / 2f
             fillPaint.color = color
-            canvas.drawCircle(left + 3.9f, 187f, 3.9f, fillPaint)
+            canvas.drawCircle(left + dotRadius, 187f, dotRadius, fillPaint)
             summaryPaint.color = color
-            canvas.drawText(count, left + 14f, 191f, summaryPaint)
+            val textLeft = left + dotRadius * 2f + dotGap
+            canvas.drawText(count, textLeft, 191.5f, summaryPaint)
             summaryPaint.color = Color.rgb(178, 181, 191)
             canvas.drawText(
                 " 秒",
-                left + 14f + countWidth,
-                191f,
+                textLeft + countWidth,
+                191.5f,
                 summaryPaint
             )
+            summaryPaint.textSize = 10.5f
             return
         }
 
@@ -917,9 +922,9 @@ private class CompanionDashboardView(context: Context) : View(context) {
             else -> Color.rgb(61, 79, 105)
         }
         fillPaint.color = color
-        canvas.drawCircle(177f, 201f, 8f, fillPaint)
+        canvas.drawCircle(177f, 201f, 9f, fillPaint)
         mutedPaint.textAlign = Paint.Align.LEFT
-        mutedPaint.textSize = 12f
+        mutedPaint.textSize = 13f
         val directionArrow = when (light?.direction) {
             TrafficLightDirection.LEFT -> "←"
             TrafficLightDirection.RIGHT -> "→"
@@ -935,10 +940,11 @@ private class CompanionDashboardView(context: Context) : View(context) {
             } else {
                 "--"
             },
-            190f,
+            191f,
             205f,
             mutedPaint
         )
+        mutedPaint.textSize = 10.5f
         mutedPaint.textAlign = Paint.Align.CENTER
     }
 

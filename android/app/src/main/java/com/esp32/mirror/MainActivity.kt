@@ -299,7 +299,7 @@ class MainActivity : Activity() {
             minimumHeight = dp(78)
         }
         navItems = listOf(
-            Triple(MotoIconView.OVERVIEW, "概览", 0),
+            Triple(MotoIconView.OVERVIEW, "首页", 0),
             Triple(MotoIconView.DEVICE, "设备", 1),
             Triple(MotoIconView.CROP, "取景", 2)
         ).map { (iconType, title, pageIndex) ->
@@ -612,7 +612,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildHomePage(): View {
-        val (page, content) = page("概览", "")
+        val (page, content) = page("首页", "")
         val hero = whiteCard().apply {
             setPadding(dp(18), dp(18), dp(18), dp(18))
         }
