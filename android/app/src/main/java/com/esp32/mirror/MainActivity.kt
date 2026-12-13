@@ -1535,7 +1535,7 @@ class MainActivity : Activity() {
             "©",
             Color.rgb(120, 110, 180),
             "第三方许可",
-            "非商业许可与车道图标授权"
+            "非商业使用 · 商业需书面授权"
         ) {
             showThirdPartyNotices()
         }
@@ -1661,7 +1661,10 @@ class MainActivity : Activity() {
             this,
             "PolyForm Noncommercial License 1.0.0\n"
                 + "Copyright © 2026 FANpingan\n\n"
-                + "本项目仅允许非商业用途。第三方组件和资源遵循各自声明。"
+                + "本项目仅允许非商业用途。未经授权禁止销售、预装交付、"
+                + "收费部署、企业内部生产使用或产品集成；商业使用必须事先"
+                + "取得 FANpingan 的单独书面授权。\n\n"
+                + "第三方组件和资源遵循各自声明。"
         ))
         content.addView(license, cardParams())
         showSupportDialog("第三方许可", content)

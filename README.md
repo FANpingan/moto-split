@@ -3,6 +3,22 @@
 ESP32-C3 240x240 无线传屏与导航助手。设备热点为 `xshixiong`，默认开放连接、
 无密码。
 
+## 版权与商业授权
+
+Copyright © 2026 FANpingan. All rights reserved.
+
+本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，属于公开源码的
+非商业项目，不是 OSI 定义的开源软件。任何个人或组织在复制、修改、分发或使用
+本项目前，必须保留版权声明、许可证和 Required Notice。
+
+**禁止未经授权的商业使用。** 包括但不限于销售软硬件、预装交付、收费部署、
+商业服务、企业内部生产使用、产品集成，以及将本项目或其衍生作品用于任何以
+营利或商业交付为目的的场景。上述用途必须事先取得版权所有者 FANpingan 的
+单独书面授权。详见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。
+
+未经授权不得移除、遮盖或替换项目名称、版权声明和许可证信息，也不得暗示
+FANpingan 对任何第三方修改版、产品或服务提供认可或担保。
+
 ![moto助手图标](assets/branding/moto-assistant-icon.png)
 
 这是一个支持动态视野、智能自由取景和反向触控的传屏版本：ESP32-C3 建立开放
@@ -11,8 +27,8 @@ Wi-Fi 热点，Android 手机把当前屏幕合成为最终 240x240 画面，通
 Android `AccessibilityService` 执行单击、滑动和长按。
 
 Smart Viewport 支持自由圆形、上下双区域和旧版视野三种模式，可按前台应用与横竖屏
-自动切换配置，并可选择圆屏或方屏遮罩。Android 控制端采用“首页 / 设备 / 取景 /
-更多”四页产品界面。详细操作与坐标规则见
+自动切换配置，并可选择圆屏或方屏遮罩。Android 控制端采用“首页 / 设备 / 取景”
+三页产品界面，右上角入口提供关于与支持信息。详细操作与坐标规则见
 [docs/SMART_VIEWPORT.md](docs/SMART_VIEWPORT.md)。
 
 低延迟模式使用 RGB332，并把多个变化图像块合并到同一个 UDP 数据包中发送。开发板
