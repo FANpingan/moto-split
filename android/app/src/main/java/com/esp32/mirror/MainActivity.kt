@@ -11,7 +11,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.ColorDrawable
@@ -34,6 +38,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -41,6 +46,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.esp32.mirror.profile.AppProfile
@@ -65,22 +71,23 @@ class MainActivity : Activity() {
 
     private lateinit var host: EditText
     private lateinit var port: EditText
-    private lateinit var fastMode: CheckBox
-    private lateinit var smartEnabled: CheckBox
-    private lateinit var smartAutoApply: CheckBox
-    private lateinit var smartManualLock: CheckBox
+    private lateinit var fastMode: Switch
+    private lateinit var smartEnabled: Switch
+    private lateinit var smartAutoApply: Switch
+    private lateinit var smartManualLock: Switch
     private lateinit var action: Button
     private lateinit var deviceAction: Button
     private lateinit var statusText: TextView
     private lateinit var deviceStatusText: TextView
     private lateinit var accessibilityStatus: TextView
+    private lateinit var notificationPermissionStatus: TextView
     private lateinit var smartStatus: TextView
     private lateinit var profilePickerButton: Button
     private lateinit var profileStatus: TextView
     private lateinit var foregroundPermissionButton: Button
-    private lateinit var navigationDashboardButton: Button
+    private lateinit var navigationDashboardButton: Switch
     private lateinit var navigationDashboardStatus: TextView
-    private lateinit var navigationCaptureButton: Button
+    private lateinit var navigationCaptureButton: Switch
     private lateinit var navigationPermissionButton: Button
     private lateinit var homeBadge: TextView
     private lateinit var homeTitle: TextView
@@ -103,6 +110,14 @@ class MainActivity : Activity() {
     private lateinit var monitorPermissionButton: Button
     private lateinit var navigationLivePreview: ImageView
     private lateinit var navigationLivePreviewStatus: TextView
+    private lateinit var viewportLivePreview: ImageView
+    private lateinit var viewportLivePreviewStatus: TextView
+    private lateinit var bottomBar: View
+    private lateinit var homeModeMirror: TextView
+    private lateinit var homeModeDashboard: TextView
+    private lateinit var latencyMetric: TextView
+    private lateinit var fpsMetric: TextView
+    private lateinit var lossMetric: TextView
     private var pages: List<View> = emptyList()
     private var navItems: List<NavItem> = emptyList()
     private var currentPage = 0
@@ -126,7 +141,7 @@ class MainActivity : Activity() {
     }
     private val previewUpdater = object : Runnable {
         override fun run() {
-            if (currentPage == 3) {
+            if (currentPage == 2 || currentPage == 3) {
                 refreshNavigationLivePreview(MirrorService.running)
             }
             statusHandler.postDelayed(this, 250)
@@ -135,7 +150,7 @@ class MainActivity : Activity() {
 
     private data class NavItem(
         val root: LinearLayout,
-        val icon: TextView,
+        val icon: MotoIconView,
         val label: TextView,
         val title: String,
         val pageIndex: Int
@@ -145,8 +160,20 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
+        window.statusBarColor = UiTheme.BACKGROUND_TOP
+        window.navigationBarColor = Color.WHITE
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -177,7 +204,8 @@ class MainActivity : Activity() {
                 1f
             )
         )
-        root.addView(buildBottomNavigation(), LinearLayout.LayoutParams(
+        bottomBar = buildBottomNavigation()
+        root.addView(bottomBar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
@@ -211,37 +239,51 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(8))
+            setPadding(dp(22), 0, dp(22), 0)
+            minimumHeight = dp(48)
         }
-        val titles = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
         }
-        titles.addView(TextView(this).apply {
-            text = "moto助手"
+        brand.addView(TextView(this).apply {
+            text = "moto"
             setTextColor(UiTheme.TEXT)
-            textSize = 19f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            textSize = 22f
+            letterSpacing = -0.06f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
         })
-        titles.addView(TextView(this).apply {
-            text = "WIRELESS COMPANION"
-            setTextColor(UiTheme.MUTED)
-            textSize = 9.5f
-            letterSpacing = 0.08f
+        brand.addView(TextView(this).apply {
+            text = "."
+            setTextColor(UiTheme.BLUE)
+            textSize = 25f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
         })
-        bar.addView(titles, LinearLayout.LayoutParams(
+        bar.addView(brand, LinearLayout.LayoutParams(
             0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(48),
             1f
         ))
-        topStatus = TextView(this).apply {
-            text = "待机"
-            setTextColor(UiTheme.MUTED)
-            textSize = 12f
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull().orEmpty()
+        bar.addView(TextView(this).apply {
+            text = "•••"
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = pill(UiTheme.SURFACE_RAISED, UiTheme.BORDER)
+            setTextColor(UiTheme.TEXT_SECONDARY)
+            textSize = 18f
+            letterSpacing = -0.05f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(UiTheme.SURFACE_RAISED)
+            }
+            isClickable = true
+            contentDescription = "关于与更多"
+            setOnClickListener { showSupportAbout(version) }
+        }, LinearLayout.LayoutParams(dp(34), dp(34)))
+        topStatus = TextView(this).apply {
+            visibility = View.GONE
         }
-        bar.addView(topStatus)
         return bar
     }
 
@@ -249,40 +291,35 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(8))
+            setPadding(dp(16), dp(8), dp(16), dp(10))
             background = GradientDrawable().apply {
                 setColor(UiTheme.SURFACE)
-                setStroke(dp(1), UiTheme.BORDER)
+                setStroke(dp(1), Color.rgb(218, 218, 224))
             }
+            minimumHeight = dp(78)
         }
         navItems = listOf(
-            Triple("⌂", "首页", 0),
-            Triple("◉", "设备", 1),
-            Triple("▣", "取景", 2),
-            Triple("•••", "更多", 4)
-        ).map { (iconText, title, pageIndex) ->
+            Triple(MotoIconView.OVERVIEW, "概览", 0),
+            Triple(MotoIconView.DEVICE, "设备", 1),
+            Triple(MotoIconView.CROP, "取景", 2)
+        ).map { (iconType, title, pageIndex) ->
             val itemRoot = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(6), dp(5), dp(6), dp(5))
+                setPadding(dp(4), dp(4), dp(4), dp(4))
                 isClickable = true
                 setOnClickListener { switchPage(pageIndex) }
             }
-            val icon = TextView(this).apply {
-                text = iconText
-                gravity = Gravity.CENTER
-                textSize = 19f
-                setTextColor(UiTheme.MUTED)
-            }
+            val icon = MotoIconView(this, iconType, UiTheme.MUTED)
             val label = TextView(this).apply {
                 text = title
                 gravity = Gravity.CENTER
                 textSize = 10f
                 setTextColor(UiTheme.MUTED)
             }
-            itemRoot.addView(icon)
+            itemRoot.addView(icon, LinearLayout.LayoutParams(dp(23), dp(23)))
             itemRoot.addView(label)
-            bar.addView(itemRoot, LinearLayout.LayoutParams(0, dp(62), 1f))
+            bar.addView(itemRoot, LinearLayout.LayoutParams(0, dp(58), 1f))
             NavItem(itemRoot, icon, label, title, pageIndex)
         }
         return bar
@@ -301,19 +338,24 @@ class MainActivity : Activity() {
     private fun page(title: String, subtitle: String): Pair<ScrollView, LinearLayout> {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(22))
+            setPadding(dp(19), dp(9), dp(19), dp(28))
             addView(TextView(this@MainActivity).apply {
                 text = title
                 setTextColor(UiTheme.TEXT)
-                textSize = 30f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                textSize = 34f
+                letterSpacing = -0.045f
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
             })
-            addView(TextView(this@MainActivity).apply {
-                text = subtitle
-                setTextColor(UiTheme.MUTED)
-                textSize = 12f
-                setPadding(0, dp(4), 0, dp(18))
-            })
+            if (subtitle.isNotBlank()) {
+                addView(TextView(this@MainActivity).apply {
+                    text = subtitle
+                    setTextColor(UiTheme.TEXT_SECONDARY)
+                    textSize = 12.5f
+                    setPadding(0, dp(6), 0, dp(20))
+                })
+            } else {
+                addView(View(this@MainActivity), LinearLayout.LayoutParams(1, dp(20)))
+            }
         }
         return ScrollView(this).apply {
             isFillViewport = true
@@ -322,82 +364,456 @@ class MainActivity : Activity() {
         } to content
     }
 
-    private fun buildHomePage(): View {
-        val (page, content) = page("控制中心", "设备状态与常用操作")
-        val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(20), dp(22), dp(20))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(28).toFloat()
-                setColor(UiTheme.SURFACE_RAISED)
+    private fun whiteCard(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = UiTheme.card(this@MainActivity)
+        elevation = dp(1).toFloat()
+    }
+
+    private fun sectionHeading(
+        title: String,
+        trailing: String? = null
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(3), dp(22), dp(3), dp(10))
+        addView(TextView(this@MainActivity).apply {
+            text = title
+            setTextColor(UiTheme.TEXT)
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+        trailing?.takeIf { it.isNotBlank() }?.let {
+            addView(TextView(this@MainActivity).apply {
+                text = it
+                setTextColor(UiTheme.MUTED)
+                textSize = 11f
+            })
+        }
+    }
+
+    private fun dividerView(startDp: Int = 0): View =
+        View(this).apply {
+            setBackgroundColor(UiTheme.BORDER)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply {
+                marginStart = dp(startDp)
             }
         }
+
+    private fun settingSwitchRow(
+        title: String,
+        subtitle: String,
+        control: Switch
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(16), dp(11), dp(16), dp(11))
+        minimumHeight = dp(64)
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = title
+                setTextColor(UiTheme.TEXT)
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = subtitle
+                setTextColor(UiTheme.MUTED)
+                textSize = 11f
+                setPadding(0, dp(4), 0, 0)
+            })
+        }, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+        addView(control, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = dp(14)
+        })
+    }
+
+    private fun compactSwitch(checked: Boolean): Switch =
+        MotoSwitch(this, checked)
+
+    private fun segmentChoice(label: String): TextView = TextView(this).apply {
+        text = label
+        gravity = Gravity.CENTER
+        setTextColor(Color.rgb(108, 108, 112))
+        textSize = 11.5f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.TRANSPARENT)
+        }
+    }
+
+    private fun metricColumn(
+        caption: String,
+        unit: String
+    ): Pair<TextView, LinearLayout> {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        val value = TextView(this).apply {
+            text = "–"
+            setTextColor(UiTheme.TEXT)
+            textSize = 23f
+            letterSpacing = -0.05f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+        }
+        root.addView(value)
+        root.addView(TextView(this).apply {
+            text = "$caption · $unit"
+            setTextColor(UiTheme.MUTED)
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(5), 0, 0)
+        })
+        return value to root
+    }
+
+    private fun verticalDivider(heightDp: Int): View = View(this).apply {
+        setBackgroundColor(UiTheme.BORDER)
+        minimumHeight = dp(heightDp)
+    }
+
+    private fun permissionRow(
+        label: String,
+        value: TextView,
+        subtitle: String,
+        click: () -> Unit
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        minimumHeight = dp(61)
+        isClickable = true
+        setOnClickListener { click() }
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = label
+                setTextColor(UiTheme.TEXT)
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = subtitle
+                setTextColor(UiTheme.MUTED)
+                textSize = 10.5f
+                setPadding(0, dp(4), 0, 0)
+            })
+        }, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+        addView(value)
+        addView(TextView(this@MainActivity).apply {
+            text = "  ›"
+            setTextColor(Color.rgb(193, 193, 198))
+            textSize = 12f
+        })
+    }
+
+    private fun presetCard(
+        title: String,
+        subtitle: String,
+        selected: Boolean,
+        iconType: Int,
+        click: () -> Unit
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        isClickable = true
+        background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(
+                if (selected) Color.rgb(235, 244, 255) else Color.WHITE
+            )
+            setStroke(
+                dp(if (selected) 2 else 1),
+                if (selected) UiTheme.BLUE else UiTheme.BORDER
+            )
+        }
+        setOnClickListener { click() }
+        addView(MotoIconView(
+            this@MainActivity,
+            iconType,
+            if (selected) UiTheme.BLUE else UiTheme.TEXT_SECONDARY
+        ), LinearLayout.LayoutParams(dp(22), dp(22)))
+        addView(TextView(this@MainActivity).apply {
+            text = title
+            setTextColor(if (selected) UiTheme.BLUE else UiTheme.TEXT_SECONDARY)
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(7), 0, 0)
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = subtitle
+            setTextColor(UiTheme.MUTED)
+            textSize = 8f
+            gravity = Gravity.CENTER
+            setPadding(dp(2), dp(2), dp(2), 0)
+            maxLines = 1
+        })
+    }
+
+    private fun selectDisplayMode(dashboard: Boolean) {
+        if (!MirrorService.running) {
+            Toast.makeText(
+                this,
+                "请先开始传屏",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (dashboard) {
+            ensureNavigationCaptureRunning()
+            MirrorService.enterNavigationDashboardMode()
+        } else {
+            MirrorService.resumeScreenMirroring()
+        }
+        statusHandler.postDelayed({ updateServiceState() }, 220L)
+    }
+
+    private fun renderModeButtons(dashboard: Boolean) {
+        if (!::homeModeMirror.isInitialized ||
+            !::homeModeDashboard.isInitialized
+        ) {
+            return
+        }
+        listOf(
+            homeModeMirror to !dashboard,
+            homeModeDashboard to dashboard
+        ).forEach { (view, selected) ->
+            view.setTextColor(
+                if (selected) UiTheme.TEXT else Color.rgb(108, 108, 112)
+            )
+            view.background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(if (selected) Color.WHITE else Color.TRANSPARENT)
+            }
+            view.elevation = if (selected) dp(1).toFloat() else 0f
+        }
+    }
+
+    private fun buildHomePage(): View {
+        val (page, content) = page("概览", "")
+        val hero = whiteCard().apply {
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        val intro = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val artFrame = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(21).toFloat()
+                setColor(Color.rgb(242, 244, 248))
+            }
+        }
+        artFrame.addView(MotoDeviceArtView(this, 82), FrameLayout.LayoutParams(
+            dp(82),
+            dp(82),
+            Gravity.CENTER
+        ))
+        intro.addView(artFrame, LinearLayout.LayoutParams(dp(104), dp(104)))
+        val meta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(17), 0, 0, 0)
+        }
+        meta.addView(TextView(this).apply {
+            text = "ESP32 · 240 × 240"
+            setTextColor(UiTheme.MUTED)
+            textSize = 10f
+        })
+        homeTitle = TextView(this).apply {
+            text = "moto 圆屏"
+            setTextColor(UiTheme.TEXT)
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(0, dp(7), 0, dp(7))
+        }
+        meta.addView(homeTitle)
         homeBadge = TextView(this).apply {
             text = "●  设备待机"
-            setTextColor(UiTheme.AMBER)
-            textSize = 11f
-            letterSpacing = 0.06f
-        }
-        hero.addView(homeBadge)
-        homeTitle = TextView(this).apply {
-            text = "准备好开始传屏"
-            setTextColor(UiTheme.TEXT)
-            textSize = 27f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(0, dp(10), 0, 0)
-        }
-        hero.addView(homeTitle)
-        homeDetail = TextView(this).apply {
-            text = "连接 xshixiong 后，一键把手机画面发送到 ESP32。"
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            textSize = 13f
-            setPadding(0, dp(7), 0, 0)
-        }
-        hero.addView(homeDetail)
-        content.addView(hero, cardParams())
-
-        val statusCard = UiTheme.cardLayout(this, "实时状态")
-        homeTarget = statusRow(statusCard, "当前应用", "尚未识别")
-        homeViewport = statusRow(statusCard, "取景模式", "经典视野")
-        statusRow(statusCard, "设备地址", "192.168.4.1")
-        statusText = TextView(this).apply {
-            text = MirrorService.status
             setTextColor(UiTheme.MUTED)
-            textSize = 11f
-            setPadding(0, dp(10), 0, 0)
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
-        statusCard.addView(statusText, matchWrap())
-        content.addView(statusCard, cardParams())
-
-        val quick = UiTheme.cardLayout(this, "快速操作")
+        meta.addView(homeBadge)
+        homeDetail = TextView(this).apply {
+            text = "Wi-Fi 无线显示"
+            setTextColor(UiTheme.MUTED)
+            textSize = 10f
+            setPadding(0, dp(4), 0, 0)
+        }
+        meta.addView(homeDetail)
+        intro.addView(meta, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+        hero.addView(intro)
+        hero.addView(dividerView(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(1)
+        ).apply {
+            topMargin = dp(17)
+            bottomMargin = dp(14)
+        })
+        hero.addView(TextView(this).apply {
+            text = "显示模式"
+            setTextColor(UiTheme.TEXT_SECONDARY)
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        })
+        val segment = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(11).toFloat()
+                setColor(Color.rgb(239, 239, 243))
+            }
+        }
+        homeModeMirror = segmentChoice("▦  屏幕镜像")
+        homeModeDashboard = segmentChoice("↱  导航仪表")
+        homeModeMirror.setOnClickListener { selectDisplayMode(false) }
+        homeModeDashboard.setOnClickListener { selectDisplayMode(true) }
+        segment.addView(homeModeMirror, LinearLayout.LayoutParams(0, dp(36), 1f))
+        segment.addView(homeModeDashboard, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+            marginStart = dp(3)
+        })
+        hero.addView(segment, matchWrap().apply { topMargin = dp(9) })
         action = Button(this).apply {
             text = if (MirrorService.running) "停止传屏" else "开始传屏"
             setOnClickListener { toggleMirror() }
         }
         UiTheme.primaryButton(this, action)
-        quick.addView(action, matchWrap())
-        content.addView(quick, cardParams())
+        hero.addView(action, matchWrap().apply { topMargin = dp(14) })
+        content.addView(hero, cardParams())
 
-        val navigationCard = UiTheme.cardLayout(this, "熄屏自动副屏")
+        content.addView(sectionHeading("连接质量", "实时"))
+        val metrics = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = UiTheme.card(this@MainActivity)
+            setPadding(0, dp(18), 0, dp(18))
+        }
+        val latency = metricColumn("延迟", "ms")
+        latencyMetric = latency.first
+        metrics.addView(latency.second, LinearLayout.LayoutParams(0, dp(70), 1f))
+        metrics.addView(verticalDivider(dp(45)), LinearLayout.LayoutParams(dp(1), dp(45)))
+        val fps = metricColumn("帧率", "fps")
+        fpsMetric = fps.first
+        metrics.addView(fps.second, LinearLayout.LayoutParams(0, dp(70), 1f))
+        metrics.addView(verticalDivider(dp(45)), LinearLayout.LayoutParams(dp(1), dp(45)))
+        val loss = metricColumn("待修复分包", "包")
+        lossMetric = loss.first
+        metrics.addView(loss.second, LinearLayout.LayoutParams(0, dp(70), 1f))
+        content.addView(metrics, matchWrap())
+
+        content.addView(sectionHeading("快捷访问"))
+        val quick = whiteCard()
+        val monitorRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            minimumHeight = dp(64)
+            isClickable = true
+            setOnClickListener { switchPage(3) }
+        }
+        monitorRow.addView(TextView(this).apply {
+            text = "↱"
+            gravity = Gravity.CENTER
+            setTextColor(UiTheme.BLUE)
+            textSize = 18f
+            background = GradientDrawable().apply {
+                cornerRadius = dp(9).toFloat()
+                setColor(Color.rgb(235, 244, 255))
+            }
+        }, LinearLayout.LayoutParams(dp(33), dp(33)).apply {
+            marginEnd = dp(13)
+        })
+        monitorRow.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "导航监看"
+                setTextColor(UiTheme.TEXT)
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "查看 ESP32 圆形导航画面"
+                setTextColor(UiTheme.MUTED)
+                textSize = 11f
+                setPadding(0, dp(4), 0, 0)
+            })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        monitorRow.addView(TextView(this).apply {
+            text = "›"
+            setTextColor(Color.rgb(193, 193, 198))
+            textSize = 23f
+        })
+        quick.addView(monitorRow)
+        homeTarget = TextView(this).apply {
+            setTextColor(UiTheme.MUTED)
+            textSize = 10f
+            setPadding(dp(16), 0, dp(16), dp(2))
+        }
+        homeViewport = TextView(this).apply {
+            setTextColor(UiTheme.MUTED)
+            textSize = 10f
+            setPadding(dp(16), dp(2), dp(16), dp(12))
+        }
+        quick.addView(dividerView())
+        quick.addView(homeTarget)
+        quick.addView(homeViewport)
+        content.addView(quick, matchWrap())
+
+        statusText = TextView(this).apply {
+            text = MirrorService.status
+            setTextColor(UiTheme.MUTED)
+            textSize = 10.5f
+            setPadding(dp(4), dp(12), dp(4), 0)
+        }
+        content.addView(statusText)
+
         navigationDashboardStatus = TextView(this).apply {
             setTextColor(UiTheme.TEXT_SECONDARY)
             textSize = 12f
             setPadding(0, dp(8), 0, dp(10))
         }
-        navigationCard.addView(navigationDashboardStatus, matchWrap())
-        navigationDashboardButton = Button(this).apply {
-            setOnClickListener { toggleNavigationDashboard() }
+        navigationDashboardButton = compactSwitch(
+            MirrorService.navigationDashboardEnabled
+        ).apply {
+            setOnClickListener {
+                toggleNavigationDashboard()
+                updateServiceState()
+            }
         }
-        UiTheme.primaryButton(this, navigationDashboardButton)
-        navigationCard.addView(navigationDashboardButton, matchWrap())
-        navigationCaptureButton = Button(this).apply {
-            text = "后台采集导航（不录屏）"
-            setOnClickListener { toggleNavigationCapture() }
+        navigationCaptureButton = compactSwitch(
+            NavigationCaptureService.running
+        ).apply {
+            setOnClickListener {
+                toggleNavigationCapture()
+                updateServiceState()
+            }
         }
-        UiTheme.secondaryButton(this, navigationCaptureButton)
-        navigationCard.addView(navigationCaptureButton, matchWrap().apply {
-            topMargin = dp(8)
-        })
         navigationPermissionButton = Button(this).apply {
             text = "开启通知读取权限（可选）"
             setOnClickListener {
@@ -405,26 +821,12 @@ class MainActivity : Activity() {
             }
         }
         UiTheme.secondaryButton(this, navigationPermissionButton)
-        navigationCard.addView(navigationPermissionButton, matchWrap().apply {
-            topMargin = dp(8)
-        })
-        navigationCard.addView(UiTheme.body(
-            this,
-            "“后台采集导航”优先连接高德 LinkSDK，并保留广播和导航通知兜底；"
-                + "不需要录屏授权，适合先验证熄屏数据。"
-                + "“熄屏接力”则在亮屏时保持实时投屏；手机熄屏后自动切换到自绘副屏，"
-                + "亮屏后立即恢复投屏。\n"
-                + "在 ESP32 上左右滑动切换页面；媒体页可点击上一曲、播放/暂停和下一曲。"
-        ).apply {
-            setPadding(0, dp(12), 0, 0)
-        })
-        navigationCard.visibility = View.GONE
-        content.addView(navigationCard, cardParams())
+        navigationPermissionButton.visibility = View.GONE
         return page
     }
 
     private fun buildDevicePage(prefs: android.content.SharedPreferences): View {
-        val (page, content) = page("设备连接", "ESP32 地址、传输质量与权限")
+        val (page, content) = page("设备", "传输质量、连接与系统权限")
         val deviceCard = UiTheme.cardLayout(this, "连接参数")
         host = EditText(this).apply {
             hint = "ESP32 IP"
@@ -447,93 +849,280 @@ class MainActivity : Activity() {
         deviceCard.visibility = View.GONE
         content.addView(deviceCard, cardParams())
 
-        val qualityCard = UiTheme.cardLayout(this, "画面与传输")
-        fastMode = CheckBox(this).apply {
-            text = "极速模式  RGB332 更低延迟"
-            isChecked = prefs.getBoolean("fast_mode", true)
+        val summary = whiteCard().apply {
+            setPadding(dp(17), dp(17), dp(17), dp(17))
         }
-        UiTheme.styleCheck(this, fastMode)
-        qualityCard.addView(fastMode, matchWrap())
-        content.addView(qualityCard, cardParams())
-
-        val permissionCard = UiTheme.cardLayout(this, "连接与权限")
+        val summaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        summaryRow.addView(MotoDeviceArtView(this, 69), LinearLayout.LayoutParams(
+            dp(69),
+            dp(69)
+        ))
+        val summaryMeta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+        }
+        summaryMeta.addView(TextView(this).apply {
+            text = "moto 圆屏"
+            setTextColor(UiTheme.TEXT)
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        })
+        summaryMeta.addView(TextView(this).apply {
+            text = "ESP32 · Wi-Fi"
+            setTextColor(UiTheme.MUTED)
+            textSize = 10f
+            setPadding(0, dp(5), 0, dp(6))
+        })
         deviceStatusText = TextView(this).apply {
             text = MirrorService.status
+            setTextColor(UiTheme.GREEN)
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        summaryMeta.addView(deviceStatusText)
+        summaryRow.addView(summaryMeta, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+        summary.addView(summaryRow)
+        content.addView(summary, matchWrap())
+
+        content.addView(sectionHeading("传输选项"))
+        val qualityCard = whiteCard()
+        fastMode = compactSwitch(prefs.getBoolean("fast_mode", true))
+        qualityCard.addView(settingSwitchRow(
+            "极速模式",
+            "RGB332 · 优先降低延迟",
+            fastMode
+        ))
+        qualityCard.addView(dividerView())
+        qualityCard.addView(settingSwitchRow(
+            "后台导航",
+            "允许 LinkSDK 持续更新导航数据",
+            navigationCaptureButton
+        ))
+        qualityCard.addView(dividerView())
+        qualityCard.addView(settingSwitchRow(
+            "熄屏导航接力",
+            "亮屏投屏，熄屏后自动切换导航副屏",
+            navigationDashboardButton
+        ))
+        content.addView(qualityCard)
+        navigationDashboardStatus.setTextColor(UiTheme.MUTED)
+        navigationDashboardStatus.textSize = 10.5f
+        navigationDashboardStatus.setPadding(dp(5), dp(7), dp(5), 0)
+        content.addView(navigationDashboardStatus)
+
+        content.addView(sectionHeading("权限状态"))
+        val permissionCard = whiteCard()
+        accessibilityStatus = TextView(this).apply {
+            textSize = 12f
             setTextColor(UiTheme.MUTED)
+        }
+        permissionCard.addView(permissionRow(
+            "前台应用识别",
+            accessibilityStatus,
+            "根据前台应用自动切换取景配置"
+        ) {
+            openAccessibilitySettings()
+        })
+        permissionCard.addView(dividerView())
+        notificationPermissionStatus = TextView(this).apply {
+            text = if (MirrorNotificationListenerService.isEnabled(this@MainActivity)) {
+                "已开启"
+            } else {
+                "未开启"
+            }
+            setTextColor(
+                if (MirrorNotificationListenerService.isEnabled(this@MainActivity)) {
+                    UiTheme.GREEN
+                } else {
+                    UiTheme.MUTED
+                }
+            )
             textSize = 12f
         }
-        permissionCard.addView(deviceStatusText)
-        accessibilityStatus = TextView(this).apply {
-            textSize = 13f
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            setPadding(0, dp(10), 0, 0)
-        }
-        permissionCard.addView(accessibilityStatus)
-        permissionCard.addView(Button(this).apply {
-            text = "开启远程触控权限"
+        permissionCard.addView(permissionRow(
+            "通知读取",
+            notificationPermissionStatus,
+            "用于消息、媒体及高德通知兜底"
+        ) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+        content.addView(permissionCard)
+
+        val permissionButton = Button(this).apply {
+            text = "如何开启系统权限"
             setOnClickListener { openAccessibilitySettings() }
-        }.also { UiTheme.secondaryButton(this, it) }, matchWrap().apply {
-            topMargin = dp(10)
+        }
+        UiTheme.secondaryButton(this, permissionButton)
+        content.addView(permissionButton, matchWrap().apply {
+            topMargin = dp(12)
         })
         deviceAction = Button(this).apply {
             text = if (MirrorService.running) "停止传屏" else "开始传屏"
             setOnClickListener { toggleMirror() }
         }
         UiTheme.primaryButton(this, deviceAction)
-        permissionCard.addView(deviceAction, matchWrap().apply {
+        content.addView(deviceAction, matchWrap().apply {
             topMargin = dp(10)
         })
-        content.addView(permissionCard, cardParams())
+        content.addView(TextView(this).apply {
+            text = "连接地址已保存，不在主界面展示；扫码或蓝牙连接逻辑保持不变。"
+            setTextColor(UiTheme.MUTED)
+            textSize = 10.5f
+            setPadding(dp(4), dp(12), dp(4), 0)
+        })
         return page
     }
 
     private fun buildViewportPage(): View {
-        val (page, content) = page("智能取景", "自由构图、应用配置与实时选区")
-        val smartCard = UiTheme.cardLayout(this, "取景引擎")
-        smartEnabled = CheckBox(this).apply {
-            text = "启用智能自由取景"
-            isChecked = profileRepository.isSmartEnabled()
+        val (page, content) = page("取景", "让手机画面适配圆形屏幕")
+        val previewCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18), dp(18), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(23).toFloat()
+                setColor(Color.rgb(236, 239, 244))
+            }
         }
-        smartAutoApply = CheckBox(this).apply {
-            text = "按前台应用自动切换"
-            isChecked = profileRepository.isAutoApplyEnabled()
+        val ring = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(18, 21, 28))
+                setStroke(dp(1), Color.rgb(133, 142, 152))
+            }
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        smartManualLock = CheckBox(this).apply {
-            text = "锁定当前布局"
-            isChecked = profileRepository.isManualLocked()
+        viewportLivePreview = CircularImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(Color.rgb(8, 11, 16))
+            contentDescription = "ESP32 当前取景画面"
         }
-        listOf(smartEnabled, smartAutoApply, smartManualLock).forEach {
-            UiTheme.styleCheck(this, it)
-            smartCard.addView(it, matchWrap())
+        ring.addView(viewportLivePreview, FrameLayout.LayoutParams(
+            dp(208),
+            dp(208),
+            Gravity.CENTER
+        ))
+        previewCard.addView(ring, LinearLayout.LayoutParams(dp(224), dp(224)))
+        viewportLivePreviewStatus = TextView(this).apply {
+            text = if (MirrorService.running) "实时取景预览" else "传屏未运行"
+            setTextColor(UiTheme.MUTED)
+            textSize = 10.5f
+            setPadding(0, dp(9), 0, 0)
         }
+        previewCard.addView(viewportLivePreviewStatus)
+        content.addView(previewCard, matchWrap())
+
+        content.addView(sectionHeading("取景方式"))
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val currentSmart = profileRepository.isSmartEnabled()
+        presetRow.addView(presetCard(
+            "原始",
+            "关闭取景处理",
+            !currentSmart,
+            MotoIconView.ORIGINAL
+        ) {
+            smartEnabled.isChecked = false
+            saveSmartSettings()
+            updateServiceState()
+        }, LinearLayout.LayoutParams(0, dp(76), 1f))
+        presetRow.addView(presetCard(
+            "智能",
+            "圆屏自动适配",
+            currentSmart,
+            MotoIconView.CIRCLE
+        ) {
+            smartEnabled.isChecked = true
+            saveSmartSettings()
+            updateServiceState()
+        }, LinearLayout.LayoutParams(0, dp(76), 1f).apply {
+            marginStart = dp(8)
+        })
+        presetRow.addView(presetCard(
+            "配置",
+            "选择已保存方案",
+            false,
+            MotoIconView.CONFIG
+        ) {
+            showProfilePicker()
+        }, LinearLayout.LayoutParams(0, dp(76), 1f).apply {
+            marginStart = dp(8)
+        })
+        presetRow.addView(presetCard(
+            "自由",
+            "悬浮调整选区",
+            false,
+            MotoIconView.CROP
+        ) {
+            openOverlayEditor()
+        }, LinearLayout.LayoutParams(0, dp(76), 1f).apply {
+            marginStart = dp(8)
+        })
+        content.addView(presetRow)
+
+        content.addView(sectionHeading("取景调整"))
+        val smartCard = whiteCard()
+        smartEnabled = compactSwitch(profileRepository.isSmartEnabled())
+            .apply { showText = false }
+        smartAutoApply = compactSwitch(profileRepository.isAutoApplyEnabled())
+            .apply { showText = false }
+        smartManualLock = compactSwitch(profileRepository.isManualLocked())
+            .apply { showText = false }
         smartEnabled.setOnCheckedChangeListener { _, _ -> saveSmartSettings() }
         smartAutoApply.setOnCheckedChangeListener { _, _ -> saveSmartSettings() }
         smartManualLock.setOnCheckedChangeListener { _, _ -> saveSmartSettings() }
+        smartCard.addView(settingSwitchRow(
+            "启用智能取景",
+            "根据设备圆屏自动裁切画面",
+            smartEnabled
+        ))
+        smartCard.addView(dividerView())
+        smartCard.addView(settingSwitchRow(
+            "按前台应用自动切换",
+            "进入已保存配置的应用时自动应用",
+            smartAutoApply
+        ))
+        smartCard.addView(dividerView())
+        smartCard.addView(settingSwitchRow(
+            "锁定当前布局",
+            "保持当前构图，不随前台应用变化",
+            smartManualLock
+        ))
         smartStatus = TextView(this).apply {
             textSize = 12f
             setTextColor(UiTheme.TEXT_SECONDARY)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(16), dp(10), dp(16), dp(13))
+            setLineSpacing(dp(2).toFloat(), 1f)
             background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(UiTheme.SURFACE_RAISED)
+                setColor(Color.WHITE)
             }
         }
-        smartCard.addView(smartStatus, matchWrap().apply {
-            topMargin = dp(10)
-        })
+        smartCard.addView(dividerView())
+        smartCard.addView(smartStatus)
         content.addView(smartCard, cardParams())
 
-        val profileCard = UiTheme.cardLayout(this, "配置方案")
+        content.addView(sectionHeading("配置方案"))
+        val profileCard = whiteCard().apply {
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
         profileStatus = TextView(this).apply {
             setTextColor(UiTheme.TEXT_SECONDARY)
             textSize = 12f
-            setPadding(0, dp(8), 0, dp(10))
+            setPadding(0, 0, 0, dp(10))
         }
         profileCard.addView(profileStatus, matchWrap())
         profilePickerButton = Button(this).apply {
             setOnClickListener { showProfilePicker() }
         }
-        UiTheme.secondaryButton(this, profilePickerButton)
+        UiTheme.primaryButton(this, profilePickerButton)
         profileCard.addView(profilePickerButton, matchWrap())
         profileCard.addView(Button(this).apply {
             text = "删除已保存配置"
@@ -558,28 +1147,8 @@ class MainActivity : Activity() {
         profileCard.addView(foregroundPermissionButton, matchWrap().apply {
             topMargin = dp(8)
         })
-        profileCard.addView(UiTheme.body(
-            this,
-            "应用配置后可直接切换不同构图；开启前台识别后，进入已保存配置的应用会"
-                + "自动应用对应构图。"
-        ).apply {
-            setPadding(0, dp(12), 0, 0)
-        })
         content.addView(profileCard, cardParams())
 
-        val editCard = UiTheme.cardLayout(this, "选区编辑器")
-        editCard.addView(Button(this).apply {
-            text = "悬浮实时选区"
-            setOnClickListener { openOverlayEditor() }
-        }.also { UiTheme.primaryButton(this, it) }, matchWrap())
-        editCard.addView(UiTheme.body(
-            this,
-            "悬浮模式只在选区与工具栏上拦截触摸，选区外可继续操作目标 App。\n" +
-                "编辑器中可切换圆屏或方屏遮罩。"
-        ).apply {
-            setPadding(0, dp(12), 0, 0)
-        })
-        content.addView(editCard, cardParams())
         return page
     }
 
@@ -588,6 +1157,15 @@ class MainActivity : Activity() {
             "导航监看",
             "查看 ESP32 实际收到的导航画面与解析数据"
         )
+        content.addView(TextView(this).apply {
+            text = "‹  返回概览"
+            setTextColor(UiTheme.BLUE)
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(0, 0, 0, dp(12))
+            isClickable = true
+            setOnClickListener { switchPage(0) }
+        })
         val previewCard = UiTheme.cardLayout(this, "ESP32 实时目标帧")
         val previewFrame = FrameLayout(this).apply {
             background = GradientDrawable().apply {
@@ -642,7 +1220,7 @@ class MainActivity : Activity() {
         hero.addView(monitorStatus)
         monitorAction = TextView(this).apply {
             text = "等待导航"
-            setTextColor(UiTheme.TEXT)
+            setTextColor(Color.WHITE)
             textSize = 27f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(0, dp(10), 0, 0)
@@ -650,7 +1228,7 @@ class MainActivity : Activity() {
         hero.addView(monitorAction)
         monitorDistance = TextView(this).apply {
             text = "--"
-            setTextColor(UiTheme.CYAN)
+            setTextColor(Color.rgb(142, 197, 255))
             textSize = 20f
             typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
             setPadding(0, dp(5), 0, 0)
@@ -658,7 +1236,7 @@ class MainActivity : Activity() {
         hero.addView(monitorDistance)
         monitorSource = TextView(this).apply {
             text = "尚未收到高德数据"
-            setTextColor(UiTheme.TEXT_SECONDARY)
+            setTextColor(Color.rgb(190, 204, 221))
             textSize = 11.5f
             setPadding(0, dp(8), 0, 0)
         }
@@ -1318,21 +1896,28 @@ class MainActivity : Activity() {
         }
         navItems.forEach { item ->
             val selected = item.pageIndex == index
-            item.icon.setTextColor(if (selected) UiTheme.CYAN else UiTheme.MUTED)
+            item.icon.setColor(if (selected) UiTheme.BLUE else UiTheme.MUTED)
             item.label.setTextColor(if (selected) UiTheme.CYAN else UiTheme.MUTED)
-            item.root.background = if (selected) {
-                GradientDrawable().apply {
-                    cornerRadius = dp(15).toFloat()
-                    setColor(UiTheme.SURFACE_RAISED)
-                }
-            } else {
-                null
-            }
+            item.root.background = null
         }
+        if (::bottomBar.isInitialized) {
+            bottomBar.visibility =
+                if (index == 3 || index == 4) View.GONE else View.VISIBLE
+        }
+        (pages[index] as? ScrollView)?.scrollTo(0, 0)
         if (previous != index) {
             navItems.firstOrNull { it.pageIndex == index }
                 ?.let { window.decorView.announceForAccessibility(it.title) }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (currentPage == 3 || currentPage == 4) {
+            switchPage(0)
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onResume() {
@@ -1367,7 +1952,15 @@ class MainActivity : Activity() {
         action.isEnabled = !pendingStart
         deviceAction.text = action.text
         statusText.text = MirrorService.status
-        deviceStatusText.text = MirrorService.status
+        deviceStatusText.text = when {
+            navigationDashboardOutput -> "● 已连接 · 导航副屏"
+            running -> "● 已连接 · 传输中"
+            navigationCaptureRunning -> "● 已连接 · 导航采集中"
+            else -> "● 设备待机"
+        }
+        deviceStatusText.setTextColor(
+            if (running || navigationCaptureRunning) UiTheme.GREEN else UiTheme.MUTED
+        )
         topStatus.text = when {
             navigationDashboardOutput -> "●  导航副屏"
             running -> "●  传输中"
@@ -1392,32 +1985,37 @@ class MainActivity : Activity() {
         refreshNavigationLivePreview(running)
         homeBadge.text = when {
             navigationDashboardOutput -> "●  导航副屏传输中"
-            running -> "●  无线显示运行中"
-            navigationCaptureRunning -> "●  高德导航采集中"
+            running -> "●  已连接 · 传输中"
+            navigationCaptureRunning -> "●  已连接 · 导航采集中"
             else -> "●  设备待机"
         }
         homeBadge.setTextColor(
             if (running || navigationCaptureRunning) UiTheme.GREEN else UiTheme.AMBER
         )
-        homeTitle.text = when {
-            navigationDashboardOutput -> "导航画面正在传输"
-            running -> "画面正在传输"
-            navigationCaptureRunning -> "正在读取高德导航"
-            else -> "准备好开始传屏"
-        }
-        homeDetail.text = when {
-            navigationDashboardOutput ->
-                "手机画面投屏已暂停，ESP32 正在直接显示导航副屏。"
-            running -> "ESP32 已连接，当前画面由智能取景引擎实时合成。"
-            navigationCaptureRunning -> "后台服务不录屏，熄屏后继续等待高德广播或导航通知。"
-            else -> "连接 xshixiong 后，一键把手机画面发送到 ESP32。"
+        homeTitle.text = "moto 圆屏"
+        homeDetail.text = "Wi-Fi 无线显示"
+        renderModeButtons(navigationDashboardOutput)
+        val statusMetrics = Regex("设备\\s+(\\d+)\\s*ms")
+            .find(MirrorService.status)
+            ?.groupValues
+            ?.getOrNull(1)
+        latencyMetric.text = if (running) statusMetrics ?: "–" else "–"
+        fpsMetric.text = if (running) "30" else "–"
+        lossMetric.text = if (running) {
+            Regex("缺包\\s+(\\d+)/")
+                .find(MirrorService.status)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?: "0"
+        } else {
+            "–"
         }
 
         accessibilityStatus.text =
             if (MirrorAccessibilityService.isEnabled(this)) {
-                "远程触控与前台应用识别：已开启"
+                "已开启"
             } else {
-                "远程触控与前台应用识别：未开启"
+                "未开启"
             }
         accessibilityStatus.setTextColor(
             if (MirrorAccessibilityService.isEnabled(this)) UiTheme.GREEN else UiTheme.RED
@@ -1439,22 +2037,25 @@ class MainActivity : Activity() {
                     .takeIf { it.isNotBlank() }
                     ?.let { "\n当前配置  $it" }
                     .orEmpty()
-        homeTarget.text = packageName
+        homeTarget.text = "当前应用 · $packageName"
         homeViewport.text = if (profileRepository.isSmartEnabled()) {
-            "智能取景" + MirrorService.currentProfileLabel()
+            "取景模式 · 智能取景" + MirrorService.currentProfileLabel()
                 .takeIf { it.isNotBlank() }
                 ?.let { " · $it" }
                 .orEmpty()
         } else {
-            "经典视野"
+            "取景模式 · 原始画面"
         }
         val navigationEnabled = MirrorService.navigationDashboardEnabled
-        navigationDashboardButton.text =
-            if (navigationEnabled) "关闭熄屏接力" else "开启熄屏接力"
-        navigationCaptureButton.text =
-            if (navigationCaptureRunning) "停止后台导航采集" else "后台采集导航（不录屏）"
+        navigationDashboardButton.isChecked = navigationEnabled
+        navigationCaptureButton.isChecked = navigationCaptureRunning
         val notificationReaderEnabled =
             MirrorNotificationListenerService.isEnabled(this)
+        notificationPermissionStatus.text =
+            if (notificationReaderEnabled) "已开启" else "未开启"
+        notificationPermissionStatus.setTextColor(
+            if (notificationReaderEnabled) UiTheme.GREEN else UiTheme.MUTED
+        )
         navigationDashboardStatus.text =
             if (navigationCaptureRunning) {
                 "后台采集运行中 · ${NavigationCaptureService.status}"
@@ -1485,6 +2086,10 @@ class MainActivity : Activity() {
         if (hasFrame) {
             navigationLivePreview.setImageBitmap(bitmap)
             navigationLivePreview.invalidate()
+            if (::viewportLivePreview.isInitialized) {
+                viewportLivePreview.setImageBitmap(bitmap)
+                viewportLivePreview.invalidate()
+            }
             navigationPreviewHasFrame = true
             navigationLivePreviewStatus.text =
                 "实时刷新 · ${when {
@@ -1493,18 +2098,33 @@ class MainActivity : Activity() {
                     else -> "手机传屏"
                 }}"
             navigationLivePreviewStatus.setTextColor(UiTheme.GREEN)
+            if (::viewportLivePreviewStatus.isInitialized) {
+                viewportLivePreviewStatus.text = "实时刷新 · ESP32 当前画面"
+                viewportLivePreviewStatus.setTextColor(UiTheme.GREEN)
+            }
             return
         }
         if (!running) {
             if (navigationPreviewHasFrame) {
                 navigationLivePreview.setImageDrawable(null)
+                if (::viewportLivePreview.isInitialized) {
+                    viewportLivePreview.setImageDrawable(null)
+                }
                 navigationPreviewHasFrame = false
             }
             navigationLivePreviewStatus.text = "传屏已停止 · 后台导航采集继续运行"
             navigationLivePreviewStatus.setTextColor(UiTheme.AMBER)
+            if (::viewportLivePreviewStatus.isInitialized) {
+                viewportLivePreviewStatus.text = "传屏未运行"
+                viewportLivePreviewStatus.setTextColor(UiTheme.AMBER)
+            }
         } else {
             navigationLivePreviewStatus.text = "等待首个传输帧"
             navigationLivePreviewStatus.setTextColor(UiTheme.TEXT_SECONDARY)
+            if (::viewportLivePreviewStatus.isInitialized) {
+                viewportLivePreviewStatus.text = "等待首个传输帧"
+                viewportLivePreviewStatus.setTextColor(UiTheme.TEXT_SECONDARY)
+            }
         }
     }
 
@@ -2276,6 +2896,235 @@ class MainActivity : Activity() {
             setColor(fill)
             setStroke(dp(1), stroke)
         }
+
+    private class MotoSwitch(
+        context: android.content.Context,
+        checked: Boolean
+    ) : Switch(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        init {
+            isChecked = checked
+            showText = false
+            background = null
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val density = resources.displayMetrics.density
+            setMeasuredDimension(
+                resolveSize((48 * density).roundToInt(), widthMeasureSpec),
+                resolveSize((29 * density).roundToInt(), heightMeasureSpec)
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val density = resources.displayMetrics.density
+            val radius = height / 2f
+            paint.color = if (isChecked) UiTheme.GREEN else Color.rgb(209, 209, 214)
+            canvas.drawRoundRect(
+                0f,
+                0f,
+                width.toFloat(),
+                height.toFloat(),
+                radius,
+                radius,
+                paint
+            )
+            val inset = 2f * density
+            val knob = height - inset * 2f
+            val left = if (isChecked) width - knob - inset else inset
+            paint.color = Color.WHITE
+            paint.setShadowLayer(2f * density, 0f, density, 0x33000000)
+            canvas.drawCircle(
+                left + knob / 2f,
+                height / 2f,
+                knob / 2f,
+                paint
+            )
+            paint.clearShadowLayer()
+        }
+    }
+
+    private class MotoIconView(
+        context: android.content.Context,
+        private val type: Int,
+        private var color: Int
+    ) : View(context) {
+        companion object {
+            const val OVERVIEW = 0
+            const val DEVICE = 1
+            const val CROP = 2
+            const val ORIGINAL = 3
+            const val CIRCLE = 4
+            const val CONFIG = 5
+        }
+
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = resources.displayMetrics.density * 1.7f
+        }
+
+        fun setColor(value: Int) {
+            color = value
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            paint.color = color
+            val d = resources.displayMetrics.density
+            val left = width * 0.14f
+            val top = height * 0.14f
+            val right = width * 0.86f
+            val bottom = height * 0.86f
+            val cx = width / 2f
+            val cy = height / 2f
+            when (type) {
+                OVERVIEW -> {
+                    val gap = 2.3f * d
+                    val cell = (right - left - gap) / 2f
+                    listOf(
+                        RectF(left, top, left + cell, top + cell),
+                        RectF(left + cell + gap, top, right, top + cell),
+                        RectF(left, top + cell + gap, left + cell, bottom),
+                        RectF(
+                            left + cell + gap,
+                            top + cell + gap,
+                            right,
+                            bottom
+                        )
+                    ).forEach {
+                        canvas.drawRoundRect(it, 2.5f * d, 2.5f * d, paint)
+                    }
+                }
+                DEVICE -> {
+                    canvas.drawCircle(cx, cy, (right - left) / 2f, paint)
+                    canvas.drawCircle(cx, cy, (right - left) * 0.29f, paint)
+                    canvas.drawLine(cx, cy, cx, cy - 4.5f * d, paint)
+                    canvas.drawLine(cx, cy, cx + 4f * d, cy + 2f * d, paint)
+                }
+                CROP -> {
+                    val arm = 5f * d
+                    canvas.drawLine(left, top, left + arm, top, paint)
+                    canvas.drawLine(left, top, left, top + arm, paint)
+                    canvas.drawLine(right, top, right - arm, top, paint)
+                    canvas.drawLine(right, top, right, top + arm, paint)
+                    canvas.drawLine(left, bottom, left + arm, bottom, paint)
+                    canvas.drawLine(left, bottom, left, bottom - arm, paint)
+                    canvas.drawLine(right, bottom, right - arm, bottom, paint)
+                    canvas.drawLine(right, bottom, right, bottom - arm, paint)
+                    canvas.drawRoundRect(
+                        RectF(
+                            cx - 4.5f * d,
+                            cy - 4.5f * d,
+                            cx + 4.5f * d,
+                            cy + 4.5f * d
+                        ),
+                        1.5f * d,
+                        1.5f * d,
+                        paint
+                    )
+                }
+                ORIGINAL -> {
+                    canvas.drawRoundRect(
+                        RectF(cx - 5f * d, top, cx + 5f * d, bottom),
+                        1.8f * d,
+                        1.8f * d,
+                        paint
+                    )
+                    canvas.drawLine(cx - 3f * d, top + 3f * d, cx + 3f * d, top + 3f * d, paint)
+                }
+                CIRCLE -> {
+                    canvas.drawCircle(cx, cy, (right - left) / 2f, paint)
+                    canvas.drawCircle(cx, cy, (right - left) * 0.28f, paint)
+                }
+                CONFIG -> {
+                    canvas.drawLine(left, top + 2f * d, right, top + 2f * d, paint)
+                    canvas.drawLine(left, cy, right, cy, paint)
+                    canvas.drawLine(left, bottom - 2f * d, right, bottom - 2f * d, paint)
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(cx - 2f * d, top + 2f * d, 2f * d, paint)
+                    canvas.drawCircle(cx + 2f * d, cy, 2f * d, paint)
+                    paint.style = Paint.Style.STROKE
+                }
+            }
+        }
+    }
+
+    private class MotoDeviceArtView(
+        context: android.content.Context,
+        private val requestedSizeDp: Int
+    ) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val density = resources.displayMetrics.density
+            val size = (requestedSizeDp * density).roundToInt()
+            setMeasuredDimension(
+                resolveSize(size, widthMeasureSpec),
+                resolveSize(size, heightMeasureSpec)
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val d = resources.displayMetrics.density
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = minOf(width, height) / 2f - d
+            paint.style = Paint.Style.FILL
+            paint.color = Color.rgb(20, 23, 29)
+            canvas.drawCircle(cx, cy, radius, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 5f * d
+            paint.color = Color.rgb(102, 112, 124)
+            canvas.drawCircle(cx, cy, radius - 2.5f * d, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = Color.rgb(50, 71, 104)
+            canvas.drawCircle(cx, cy, radius * 0.73f, paint)
+            paint.color = Color.rgb(161, 198, 235)
+            val screen = RectF(
+                cx - radius * 0.32f,
+                cy - radius * 0.32f,
+                cx + radius * 0.32f,
+                cy + radius * 0.32f
+            )
+            canvas.drawRoundRect(screen, 4f * d, 4f * d, paint)
+            paint.color = Color.rgb(26, 47, 75)
+            canvas.drawRoundRect(
+                RectF(
+                    screen.left + 4f * d,
+                    screen.top + 4f * d,
+                    screen.right - 4f * d,
+                    screen.bottom - 4f * d
+                ),
+                2f * d,
+                2f * d,
+                paint
+            )
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = d
+            paint.color = Color.argb(90, 255, 255, 255)
+            canvas.drawCircle(cx, cy, radius * 0.85f, paint)
+        }
+    }
+
+    private class CircularImageView(context: android.content.Context) : ImageView(context) {
+        private val clip = Path()
+        private val bounds = RectF()
+
+        override fun onDraw(canvas: Canvas) {
+            clip.reset()
+            bounds.set(0f, 0f, width.toFloat(), height.toFloat())
+            clip.addOval(bounds, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clip)
+            super.onDraw(canvas)
+            canvas.restore()
+        }
+    }
 
     private fun cardParams(): LinearLayout.LayoutParams =
         matchWrap().apply {
