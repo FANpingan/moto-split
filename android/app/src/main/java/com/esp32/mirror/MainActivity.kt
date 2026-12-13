@@ -1638,9 +1638,11 @@ class MainActivity : Activity() {
             "--"
         }
         monitorLight.text = if (activeState != null) {
-            activeState.remainingTrafficLights
-                ?.let { "沿途 $it 个红绿灯" }
-                ?: formatTrafficLight(activeState, nowElapsed)
+            formatTrafficLight(activeState, nowElapsed)
+                .takeIf { it != "--" }
+                ?: activeState.remainingTrafficLights
+                    ?.let { "沿途 $it 个红绿灯" }
+                ?: "--"
         } else {
             "--"
         }

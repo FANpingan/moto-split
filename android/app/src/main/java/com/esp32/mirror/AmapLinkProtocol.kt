@@ -23,10 +23,22 @@ data class AmapLinkLaneInfo(
     val optimalLane: List<Int>
 )
 
+data class AmapLinkTrafficLightInfo(
+    val rawStatus: Int,
+    val remainSeconds: Int,
+    val mainAction: Int,
+    val showType: Int,
+    val remainDistanceMeters: Int?,
+    val linkId: String
+)
+
 sealed interface AmapLinkFrame {
     data class Navigation(val value: AmapLinkNavigation) : AmapLinkFrame
     data class Lanes(val value: AmapLinkLaneInfo) : AmapLinkFrame
     data class LocationSpeed(val speedKph: Int) : AmapLinkFrame
+    data class TrafficLight(
+        val value: AmapLinkTrafficLightInfo
+    ) : AmapLinkFrame
     data class TrafficSummary(val remaining: Int) : AmapLinkFrame
     data object Stopped : AmapLinkFrame
 }
@@ -44,6 +56,7 @@ data class ParsedAmapLinkPayload(
 object AmapLinkFrameParser {
     const val BIZ_NAVIGATION = 113
     const val TYPE_GUIDANCE = 4
+    const val TYPE_TRAFFIC_LIGHT = 12
     const val TYPE_LANES = 14
     const val TYPE_LOCATION = 16
     const val TYPE_TRAFFIC_SUMMARY = 21
@@ -76,6 +89,8 @@ object AmapLinkFrameParser {
                 TYPE_GUIDANCE -> parseGuidance(item.opt("data"))?.let {
                     frames += AmapLinkFrame.Navigation(it)
                 }
+                TYPE_TRAFFIC_LIGHT -> parseTrafficLight(item.opt("data"))
+                    ?.let { frames += AmapLinkFrame.TrafficLight(it) }
                 TYPE_LANES -> parseLanes(item.opt("data"))?.let {
                     frames += AmapLinkFrame.Lanes(it)
                 }
@@ -265,6 +280,39 @@ object AmapLinkFrameParser {
         )
     }
 
+    fun stateForTrafficLight(
+        value: AmapLinkTrafficLightInfo,
+        current: NavigationState,
+        nowElapsedMs: Long
+    ): NavigationState {
+        if (!current.active || current.isStale(nowElapsedMs)) {
+            return current
+        }
+        val color = when (value.rawStatus) {
+            2, 3 -> TrafficLightColor.RED
+            4, 5 -> TrafficLightColor.GREEN
+            8 -> TrafficLightColor.YELLOW
+            else -> TrafficLightColor.UNKNOWN
+        }
+        if (color == TrafficLightColor.UNKNOWN ||
+            value.remainSeconds !in 1..300
+        ) {
+            return current
+        }
+        return current.copy(
+            trafficLight = TrafficLightState(
+                countdownSeconds = value.remainSeconds,
+                direction = TrafficLightDirection.UNKNOWN,
+                color = color,
+                observedAtElapsedMs = nowElapsedMs
+            ),
+            // Signal updates must not keep stale route data alive.
+            updatedAtElapsedMs = current.updatedAtElapsedMs,
+            source = NavigationSource.AMAP_LINK,
+            dataValid = true
+        )
+    }
+
     fun stoppedState(
         current: NavigationState,
         nowElapsedMs: Long
@@ -370,6 +418,51 @@ object AmapLinkFrameParser {
             }
         }
         return null
+    }
+
+    private fun parseTrafficLight(
+        raw: Any?
+    ): AmapLinkTrafficLightInfo? {
+        val data = asObject(raw) ?: return null
+        val commonInfos = data.optJSONArray("commonInfos") ?: return null
+        var fallback: AmapLinkTrafficLightInfo? = null
+        for (index in 0 until commonInfos.length()) {
+            val common = commonInfos.optJSONObject(index) ?: continue
+            val statuses = common.optJSONArray("statusInfos") ?: continue
+            val remainDistance = common.optionalInt("remainDis")
+                ?.takeIf { it >= 0 }
+            val linkId = common.optionalString("linkId").orEmpty()
+            for (statusIndex in 0 until statuses.length()) {
+                val status = statuses.optJSONObject(statusIndex) ?: continue
+                val rawStatus = status.optionalInt("status") ?: continue
+                val remainSeconds =
+                    status.optionalInt("remainTime") ?: continue
+                val showType = status.optionalInt("showType") ?: -1
+                if (rawStatus !in setOf(2, 3, 4, 5, 8) ||
+                    remainSeconds !in 1..300 ||
+                    showType == 2
+                ) {
+                    continue
+                }
+                val candidate = AmapLinkTrafficLightInfo(
+                    rawStatus = rawStatus,
+                    remainSeconds = remainSeconds,
+                    mainAction = status.optionalInt("mainAction") ?: -1,
+                    showType = showType,
+                    remainDistanceMeters = remainDistance,
+                    linkId = linkId
+                )
+                if (candidate.mainAction == 1) {
+                    return candidate
+                }
+                if (fallback == null ||
+                    candidate.mainAction in setOf(8, 2)
+                ) {
+                    fallback = candidate
+                }
+            }
+        }
+        return fallback
     }
 
     private fun parseLocationSpeed(raw: Any?): Int? {

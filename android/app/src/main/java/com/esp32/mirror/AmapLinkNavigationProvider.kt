@@ -254,8 +254,15 @@ class AmapLinkNavigationProvider(
     }
 
     private fun onPayload(raw: String) {
+        AmapLinkTrafficDiagnostics.inspect(raw)
         val parsed = runCatching {
             AmapLinkFrameParser.parse(raw)
+        }.onFailure {
+            Log.w(
+                "AmapTrafficDiag",
+                "LinkSDK payload parse failed raw=${raw.take(2_000)}",
+                it
+            )
         }.getOrNull() ?: return
         lastFrameType = parsed.frameTypes.firstOrNull()
         frames.incrementAndGet()
@@ -297,6 +304,22 @@ class AmapLinkNavigationProvider(
                         current,
                         now
                     )
+                is AmapLinkFrame.TrafficLight ->
+                    AmapLinkFrameParser.stateForTrafficLight(
+                        frame.value,
+                        current,
+                        now
+                    ).also {
+                        Log.i(
+                            "AmapTrafficLight",
+                            "status=${frame.value.rawStatus} " +
+                                "seconds=${frame.value.remainSeconds} " +
+                                "mainAction=${frame.value.mainAction} " +
+                                "showType=${frame.value.showType} " +
+                                "remainDis=${frame.value.remainDistanceMeters} " +
+                                "color=${it.trafficLight?.color}"
+                        )
+                    }
                 is AmapLinkFrame.TrafficSummary ->
                     AmapLinkFrameParser.stateForTrafficSummary(
                         frame.remaining,

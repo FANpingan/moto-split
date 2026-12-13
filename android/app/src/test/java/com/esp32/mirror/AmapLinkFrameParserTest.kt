@@ -272,6 +272,67 @@ class AmapLinkFrameParserTest {
     }
 
     @Test
+    fun parsesCapturedRedTrafficLightCountdown() {
+        val parsed = AmapLinkFrameParser.parse(
+            """
+            {"bizType":113,"datas":[{"type":12,"data":
+              "{\"eventType\":26035,\"commonInfos\":[{\"linkId\":\"5130191182481065081\",\"remainDis\":6342,\"statusInfos\":[{\"status\":2,\"remainTime\":17,\"mainAction\":1,\"showType\":0}]}]}"}]}
+            """.trimIndent()
+        )
+        val traffic = parsed.frames.single()
+            as AmapLinkFrame.TrafficLight
+        val state = AmapLinkFrameParser.stateForTrafficLight(
+            traffic.value,
+            NavigationState(
+                active = true,
+                source = NavigationSource.AMAP_LINK,
+                updatedAtElapsedMs = 5_000L,
+                dataValid = true
+            ),
+            5_500L
+        )
+
+        assertEquals(2, traffic.value.rawStatus)
+        assertEquals(17, traffic.value.remainSeconds)
+        assertEquals(6_342, traffic.value.remainDistanceMeters)
+        assertEquals(TrafficLightColor.RED, state.trafficLight?.color)
+        assertEquals(
+            17,
+            state.trafficLight?.remainingSeconds(5_500L)
+        )
+        assertEquals(5_000L, state.updatedAtElapsedMs)
+    }
+
+    @Test
+    fun mapsTrafficLightStatusValuesUsingAmapDefinition() {
+        val expected = mapOf(
+            2 to TrafficLightColor.RED,
+            3 to TrafficLightColor.RED,
+            4 to TrafficLightColor.GREEN,
+            5 to TrafficLightColor.GREEN,
+            8 to TrafficLightColor.YELLOW
+        )
+        for ((rawStatus, color) in expected) {
+            val parsed = AmapLinkFrameParser.parse(
+                """{"bizType":113,"datas":[{"type":12,"data":{"commonInfos":[{"statusInfos":[{"status":$rawStatus,"remainTime":12,"mainAction":1,"showType":0}]}]}}]}"""
+            )
+            val state = AmapLinkFrameParser.stateForTrafficLight(
+                (parsed.frames.single()
+                    as AmapLinkFrame.TrafficLight).value,
+                NavigationState(
+                    active = true,
+                    source = NavigationSource.AMAP_LINK,
+                    updatedAtElapsedMs = 1_000L,
+                    dataValid = true
+                ),
+                1_100L
+            )
+            assertEquals(color, state.trafficLight?.color)
+            assertEquals(12, state.trafficLight?.countdownSeconds)
+        }
+    }
+
+    @Test
     fun stopStateClearsOldRouteButKeepsExplicitFinishedState() {
         val previous = NavigationState(
             active = true,
